@@ -1,0 +1,470 @@
+"""Bounded local blueprint validation. No CAD or geometry reconstruction in Python."""
+import hashlib
+import json
+import math
+import ntpath
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import stat
+from xml.etree import ElementTree
+
+_LIMIT = 32 * 1024 * 1024
+_IDS = re.compile(r"[A-Za-z0-9_.:-]{1,96}\Z")
+_SHA = re.compile(r"[0-9a-f]{64}\Z")
+_STATES = {"VERIFIED", "ASSUMED_PREVIEW", "USER_CONFIRMED", "RED_UNRESOLVED"}
+_KINDS = {"wall_loop", "wall_partition", "column_grid", "fence_ring", "equipment_family"}
+_OWNER_KINDS = ("walls", "columns", "fences", "openings", "equipment")
+_ROLES = {"wall_body":"walls", "column":"columns", "fence_panel":"fences", "fence_post":"fences",
+          "lintel":"openings", "sill":"openings", "equipment":"equipment"}
+_LOCAL_RED = {"AMBIGUOUS_GEOMETRY", "UNLABELED_CLOSED_FACE", "UNCERTAIN_FENCE_HOST",
+              "UNRESOLVED_LOCAL_OPENING"}
+_UNITS = (1, 2, 4, 5, 6, 7, 10, 13, 14)
+_WIN_RESERVED = getattr(ntpath, "isreserved", None)
+
+
+def _reserved(part):
+    return _WIN_RESERVED(part) if _WIN_RESERVED is not None else PureWindowsPath(part).is_reserved()
+
+
+class ContractError(ValueError):
+    """The blueprint is not safe to consume."""
+
+
+def require(condition, code):
+    if not condition:
+        raise ContractError(code)
+
+
+def safe_path(path, *, directory=False):
+    """Require an existing local path, not a link/junction/reparse point."""
+    raw = os.fspath(path)
+    require(isinstance(raw, str) and raw and not any(ord(c) < 32 for c in raw), "PATH_FORMAT")
+    if os.name == "nt":
+        w = PureWindowsPath(raw)
+        require(not raw.startswith(("\\\\", "//")) and not (w.anchor and not w.is_absolute())
+                and not any(":" in part or part.endswith((" ", ".")) or _reserved(part)
+                            for part in w.parts if part not in (w.anchor, "..", ".")), "PATH_FORMAT")
+    p = Path(os.path.abspath(raw))
+    try:
+        for entity in (*reversed(p.parents), p):
+            st = entity.lstat()
+            require(not stat.S_ISLNK(st.st_mode) and not (getattr(st, "st_file_attributes", 0) & 0x400),
+                    "PATH_REPARSE")
+            require((stat.S_ISDIR(st.st_mode) if directory or entity != p else stat.S_ISREG(st.st_mode)),
+                    "PATH_TYPE")
+    except OSError:
+        raise ContractError("PATH_UNAVAILABLE") from None
+    return p
+
+
+def _bounded_read(path, limit):
+    with path.open("rb") as f:
+        data = f.read(limit + 1)
+    require(0 < len(data) <= limit, "FILE_SIZE")
+    return data
+
+
+def _pairs(items):
+    obj = {}
+    for k, v in items:
+        require(k not in obj, "DUPLICATE_JSON_KEY")
+        obj[k] = v
+    return obj
+
+
+def _nonfinite(_):
+    raise ContractError("NONFINITE_JSON")
+
+
+def _id(value):
+    require(isinstance(value, str) and _IDS.fullmatch(value), "INVALID_ID")
+    return value
+
+
+def _sha(value):
+    return isinstance(value, str) and _SHA.fullmatch(value)
+
+
+def _number(value, *, lower=-1e12, upper=1e12):
+    require(type(value) in (int, float) and lower <= value <= upper and math.isfinite(value), "INVALID_NUMBER")
+    return value
+
+
+def _xy(value):
+    require(isinstance(value, list) and len(value) == 2, "INVALID_POINT")
+    return tuple(_number(v) for v in value)
+
+
+def _rows(obj, key, limit=100000):
+    seq = obj.get(key)
+    require(isinstance(seq, list) and len(seq) <= limit and all(isinstance(r, dict) for r in seq), "INVALID_" + key.upper())
+    return seq
+
+
+def _index(rows):
+    result = {}
+    for row in rows:
+        key = _id(row.get("id"))
+        require(key not in result, "DUPLICATE_ID")
+        result[key] = row
+    return result
+
+
+def _status(r):
+    state = r.get("status")
+    require(isinstance(state, str) and state in _STATES, "INVALID_STATUS")
+    return state
+
+
+def _svg_relative(raw):
+    require(isinstance(raw, str) and raw and len(raw) <= 240 and "\\" not in raw,
+            "SVG_PATH")
+    parts = raw.split("/")
+    require(all(re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", part) and part not in (".", "..") and
+                not part.endswith((" ", ".")) and not _reserved(part)
+                for part in parts) and parts[-1].lower().endswith(".svg"), "SVG_PATH")
+    return parts
+
+
+def _validate_svg(path):
+    data = _bounded_read(path, 5 * 1024 * 1024)
+    # C# emits UTF-8 without declarations. Reject processing instructions
+    # (including xml-stylesheet), entity declarations and alternate encodings
+    # before parsing, because the desktop viewer opens the approved file.
+    require(b"<!" not in data and b"<?" not in data and b"\x00" not in data, "SVG_ACTIVE_CONTENT")
+    try:
+        tree = ElementTree.fromstring(data.decode("utf-8", "strict"))
+    except (ElementTree.ParseError, UnicodeError):
+        raise ContractError("SVG_FORMAT") from None
+    namespace = "{http://www.w3.org/2000/svg}"
+    permitted = {"svg", "rect", "g", "path", "circle", "text"}
+    attrs = {"viewBox", "width", "height", "x", "y", "cx", "cy", "r", "transform", "fill",
+             "stroke", "d", "stroke-width", "font-size"}
+    require(tree.tag == namespace + "svg", "SVG_FORMAT")
+    try:
+        box = [float(v) for v in tree.attrib.get("viewBox", "").split()]
+    except ValueError:
+        raise ContractError("SVG_BOUNDS") from None
+    require(len(box) == 4 and box == [-7500.0, -7500.0, 15000.0, 15000.0], "SVG_BOUNDS")
+    for i, element in enumerate(tree.iter()):
+        require(i <= 40000 and element.tag.startswith(namespace) and
+                element.tag[len(namespace):] in permitted and not (set(element.attrib) - attrs)
+                and all(re.fullmatch(r"[-+A-Za-z0-9#., ()]+", value)
+                        for value in element.attrib.values())
+                and all("url" not in value.lower() and "javascript" not in value.lower()
+                        for value in element.attrib.values()), "SVG_ACTIVE_CONTENT")
+class Blueprint:
+    @classmethod
+    def load(cls, path, expected_sha=None):
+        p = safe_path(path)
+        require(p.suffix.lower() == ".json", "BLUEPRINT_FORMAT")
+        try:
+            raw = _bounded_read(p, _LIMIT)
+            data = json.loads(raw, object_pairs_hook=_pairs, parse_constant=_nonfinite)
+        except (OSError, ValueError, RecursionError, OverflowError) as exc:
+            if isinstance(exc, ContractError):
+                raise
+            raise ContractError("BLUEPRINT_READ") from None
+        try:
+            return cls(p, data, hashlib.sha256(raw).hexdigest(), expected_sha)
+        except (TypeError, KeyError, IndexError, OverflowError):
+            raise ContractError("INVALID_CONTRACT") from None
+
+    def __init__(self, path, data, digest, expected_sha):
+        require(isinstance(data, dict) and data.get("schemaVersion") == "blueprint.v1" and
+                data.get("units") == "mm", "SCHEMA_VERSION")
+        self.path = path
+        self.digest = digest
+        self._source = src = data.get("source")
+        require(isinstance(src, dict) and _sha(src.get("sha256")) and
+                src.get("coverage") in ("COMPLETE", "PARTIAL") and
+                isinstance(src.get("lossCounts"), dict), "SOURCE_CONTRACT")
+        require(expected_sha is None or (_sha(expected_sha) and src["sha256"] == expected_sha), "SOURCE_DIGEST")
+        require(all(type(n) is int and 0 <= n <= 100000000 for n in src["lossCounts"].values()), "SOURCE_LOSS_LEDGER")
+        require(src.get("modelSpaceOnly") is True, "SOURCE_SCOPE")
+        self._groups = _index(_rows(data, "groups", 30000))
+        for group in self._groups.values():
+            require(group.get("kind") in _KINDS and isinstance(group.get("label"), str)
+                    and len(group["label"]) <= 240 and type(group.get("memberCount")) is int
+                    and group["memberCount"] >= 0, "GROUP_CONTRACT")
+            _status(group)
+            if group.get("svgSliceRelPath") is not None:
+                _svg_relative(group["svgSliceRelPath"])
+        self._issues = _index(_rows(data, "issues", 12000))
+        for issue in self._issues.values():
+            _xy(issue.get("positionMm"))
+            require(issue.get("severity") in ("RED", "YELLOW", "INFO") and
+                    _id(issue.get("code")) and isinstance(issue.get("summary"), str)
+                    and len(issue["summary"]) <= 240, "ISSUE_CONTRACT")
+            require(issue.get("groupId") is None or issue["groupId"] in self._groups, "ISSUE_GROUP")
+            if issue.get("svgSliceRelPath") is not None:
+                _svg_relative(issue["svgSliceRelPath"])
+        self._owners, self._kinds = {}, {}
+        actual_counts = {key:0 for key in self._groups}
+        for kind in _OWNER_KINDS:
+            for row in _rows(data, kind):
+                ident = _id(row.get("id"))
+                require(ident not in self._owners, "DUPLICATE_OWNER")
+                self._owners[ident], self._kinds[ident] = row, kind
+                _status(row)
+                if kind != "openings":
+                    group_id = _id(row.get("groupId"))
+                    require(group_id in self._groups and
+                            row["status"] == self._groups[group_id]["status"], "OWNER_GROUP")
+                    actual_counts[group_id] += 1
+                if row["status"] == "VERIFIED":
+                    refs = row.get("sourceIds")
+                    require(isinstance(refs, list) and 0 < len(refs) <= 256 and
+                            all(isinstance(s, str) and 0 < len(s) <= 2048 for s in refs)
+                            and len(set(refs)) == len(refs), "OWNER_PROVENANCE")
+        require(all(n == self._groups[k]["memberCount"] for k, n in actual_counts.items()), "GROUP_SIZE")
+        for ident, row in self._owners.items():
+            kind = self._kinds[ident]
+            if kind == "openings":
+                self._opening(row)
+            if kind == "equipment":
+                self._equipment(row)
+        self._assembly = asm = data.get("assembly3d")
+        require(isinstance(asm, dict) and asm.get("version") == "assembly3d.v1" and
+                asm.get("scope") == "BLUEPRINT_PARAMETER_ENVELOPES" and
+                asm.get("status") in ("ASSESSED", "PARTIAL") and
+                asm.get("inputCoverage") in ("COMPLETE", "PARTIAL") and
+                type(asm.get("automatic3dPlacementAllowed")) is bool and
+                asm.get("nativeVcMesh") == "NOT_RUN", "ASSEMBLY_CONTRACT")
+        require(asm["inputCoverage"] == src["coverage"], "SOURCE_ASSEMBLY_CONTRADICTION")
+        source_clean = (src["coverage"] == "COMPLETE" and type(src.get("insUnits")) is int and
+                        src["insUnits"] in _UNITS and not any(src["lossCounts"].values()))
+        if not source_clean:
+            require(src["coverage"] == "PARTIAL" and asm["status"] == "PARTIAL" and
+                    asm["automatic3dPlacementAllowed"] is False and
+                    not any(row["status"] == "VERIFIED" for row in self._owners.values()) and
+                    not any(row["status"] == "VERIFIED" for row in self._groups.values()),
+                    "SOURCE_ASSEMBLY_CONTRADICTION")
+        if asm["status"] == "PARTIAL":
+            require(asm["automatic3dPlacementAllowed"] is False, "PARTIAL_AUTOMATIC_CONTRADICTION")
+        self._volumes = _index(_rows(asm, "volumes", 200000))
+        self._segments = _index(_rows(asm, "fenceSegments", 200000))
+        self._validate_assembly()
+        if asm["automatic3dPlacementAllowed"]:
+            self._prerequisites()
+            require(any(r["status"] == "VERIFIED" for r in self._volumes.values()),
+                    "AUTOMATIC_EMPTY_CONTRADICTION")
+
+    def _opening(self, row):
+        kind = row.get("kind")
+        require(kind in ("swing_door", "rolling_door", "sliding_door", "open_passage", "window",
+                         "safety_gate", "light_curtain", "conveyor_pass_through"), "OPENING_KIND")
+        role = "fences" if kind == "safety_gate" else "walls"
+        first, second = _id(row.get("hostId")), _id(row.get("peerHostId"))
+        require(first != second and self._kinds.get(first) == self._kinds.get(second) == role, "OPENING_HOST")
+        if row["status"] == "VERIFIED":
+            require(self._owners[first]["status"] == self._owners[second]["status"] == "VERIFIED", "OPENING_HOST_STATUS")
+        _xy(row.get("centerMm"))
+        _xy(row.get("axisMm"))
+        _number(row.get("clearHeightMm"), lower=100, upper=100000)
+        w = _number(row.get("clearWidthMm"), lower=100, upper=100000)
+        _number(row.get("grossWidthMm"), lower=w-.01, upper=100000)
+        sill = _number(row.get("sillHeightMm"), lower=0, upper=100000)
+        require(kind == "window" or sill == 0, "NONWINDOW_SILL")
+        require(row.get("functionalSafety") == "NOT_ASSESSED", "SAFETY_CLAIM")
+        if kind == "safety_gate":
+            points = row.get("postAnchorsMm")
+            require(isinstance(points, list) and len(points) == 2 and _xy(points[0]) != _xy(points[1]), "GATE_ANCHORS")
+
+    @staticmethod
+    def _equipment(row):
+        _xy(row.get("centerMm"))
+        _number(row.get("yawDeg"), lower=-360, upper=360)
+        _number(row.get("elevationMm", 0))
+        size = row.get("sizeMm")
+        require(isinstance(size, list) and len(size) == 3, "EQUIPMENT_SIZE")
+        for v in size:
+            _number(v, lower=.01, upper=100000)
+        if row["status"] == "VERIFIED":
+            hint = row.get("vcCatalogHint")
+            require(isinstance(hint, str) and re.fullmatch(r"[A-Za-z0-9_.:{}-]{1,150}", hint)
+                    and row.get("mirrored") is False, "EQUIPMENT_CATALOG")
+            require(_number(row.get("matchScore"), lower=.95, upper=1.001) >= .95
+                    and _number(row.get("matchMargin"), lower=.10, upper=1.001) >= .10, "EQUIPMENT_CONFIDENCE")
+            off = row.get("catalogOriginToCenterMm")
+            require(isinstance(off, list) and len(off) == 3, "EQUIPMENT_ORIGIN")
+            for v in off:
+                _number(v)
+    def _group_for(self, ident):
+        row = self._owners[ident]
+        return self._owners[row["hostId"]]["groupId"] if self._kinds[ident] == "openings" else row["groupId"]
+
+    def _validate_assembly(self):
+        asm = self._assembly
+        self._ordered = {}
+        owned = {}
+        post_anchors = set()
+        post_bins = {}
+        def cell(p):
+            return tuple(math.floor(x/.04) for x in p)
+        def has_anchor(p):
+            x,y = cell(p)
+            return any(math.dist(p,q) <= .031 for i in range(x-1,x+2) for j in range(y-1,y+2)
+                       for q in post_bins.get((i,j),()))
+        for ident, part in self._volumes.items():
+            owner = _id(part.get("ownerId"))
+            role = part.get("role")
+            require(isinstance(role, str) and role in _ROLES and self._kinds.get(owner) == _ROLES[role], "VOLUME_OWNER")
+            row = self._owners[owner]
+            require(_status(part) == row["status"], "VOLUME_STATUS")
+            lo = _number(part.get("zMinMm"))
+            hi = _number(part.get("zMaxMm"))
+            require(hi-lo > .001 and hi-lo < 1e6, "VOLUME_HEIGHT")
+            poly, circle = part.get("polygonMm"), part.get("circleMm")
+            require(("polygonMm" in part) != ("circleMm" in part), "VOLUME_KIND")
+            if poly is not None:
+                require(isinstance(poly, list) and 3 <= len(poly) <= 256, "VOLUME_POLYGON")
+                for point in poly:
+                    _xy(point)
+                require(len({tuple(point) for point in poly}) >= 3, "VOLUME_POLYGON")
+            else:
+                require(isinstance(circle, dict), "VOLUME_CIRCLE")
+                _xy(circle.get("centerMm"))
+                _number(circle.get("radiusMm"), lower=.001, upper=1e5)
+            group_id = self._group_for(owner)
+            order = {**part, "groupId":group_id}
+            if role == "fence_post":
+                anchor = _xy(part.get("anchorMm"))
+                key = tuple(round(n, 3) for n in anchor)
+                require(key not in post_anchors, "DUPLICATE_FENCE_POST")
+                post_anchors.add(key)
+                post_bins.setdefault(cell(anchor),[]).append(anchor)
+            if role == "sill":
+                require(row["kind"] == "window" and row["sillHeightMm"] > 0 and
+                        abs(lo) <= .02 and abs(hi-row["sillHeightMm"]) <= .02, "WINDOW_SILL_GEOMETRY")
+            if role == "lintel":
+                require(abs(lo-row["sillHeightMm"]-row["clearHeightMm"]) <= .02, "LINTEL_GEOMETRY")
+            if role == "equipment":
+                order["equipment"] = row
+            if role in ("lintel","sill"):
+                order["peerGroupId"] = self._owners[row["peerHostId"]]["groupId"]
+            self._ordered.setdefault(group_id, []).append(order)
+            owned.setdefault(owner, []).append(role)
+        for row in self._segments.values():
+            owner = _id(row.get("ownerId"))
+            require(self._kinds.get(owner) == "fences", "FENCE_SEGMENT_OWNER")
+            a, b = _xy(row.get("startMm")), _xy(row.get("endMm"))
+            require(.001 < math.dist(a,b) <= 2000.03 and
+                    type(row.get("keepStartPost")) is bool and
+                    type(row.get("keepEndPost")) is bool, "FENCE_SEGMENT")
+            for p, keep in ((a,row["keepStartPost"]),(b,row["keepEndPost"])):
+                if keep:
+                    key = tuple(round(n, 3) for n in p)
+                    # Measured post center can differ up to 0.03mm from the logical anchor.
+                    require(key in post_anchors or has_anchor(p), "FENCE_POST_MISSING")
+        if asm["status"] == "ASSESSED":
+            for ident, row in self._owners.items():
+                if row["status"] not in ("VERIFIED", "ASSUMED_PREVIEW"):
+                    continue
+                kind = self._kinds[ident]
+                if kind != "openings":
+                    require(bool(owned.get(ident)), "MISSING_ASSEMBLY_MEMBER")
+                elif row["kind"] == "safety_gate":
+                    require(all(has_anchor(p) for p in row["postAnchorsMm"]), "GATE_POST_MISSING")
+                elif row["kind"] == "window" and row["sillHeightMm"] > 0:
+                    require("sill" in owned.get(ident, ()), "MISSING_WINDOW_SILL")
+        material = _rows(asm, "clashes", 10000)
+        clearance = _rows(asm, "apertureIntrusions", 10000)
+        committed = 0
+        seen = set()
+        for item in material:
+            a,b = _id(item.get("a")), _id(item.get("b"))
+            key = tuple(sorted((a,b)))
+            require(a != b and a in self._volumes and b in self._volumes and key not in seen, "CLASH_LINK")
+            seen.add(key)
+            committed += int(self._volumes[a]["status"] == self._volumes[b]["status"] == "VERIFIED")
+        for item in clearance:
+            a,b = _id(item.get("openingId")), _id(item.get("bodyId"))
+            require(self._kinds.get(a) == "openings" and b in self._volumes and (a,b) not in seen, "CLEARANCE_LINK")
+            seen.add((a,b))
+            committed += int(self._owners[a]["status"] == self._volumes[b]["status"] == "VERIFIED")
+        total = len(material)+len(clearance)
+        if asm["status"] == "ASSESSED":
+            require(type(asm.get("threeDimensionalClashes")) is int and asm["threeDimensionalClashes"] == total and
+                    type(asm.get("committedClashes")) is int and asm["committedClashes"] == committed, "CLASH_COUNT")
+        else:
+            require(asm.get("threeDimensionalClashes") is None and asm.get("committedClashes") is None, "PARTIAL_COUNT")
+
+    @property
+    def groups(self):
+        import copy
+        return copy.deepcopy(self._groups)
+
+    @property
+    def issues(self):
+        import copy
+        return copy.deepcopy(self._issues)
+
+    @property
+    def fence_segments(self):
+        import copy
+        return tuple(copy.deepcopy(list(self._segments.values())))
+
+    def _prerequisites(self):
+        a, s = self._assembly, self._source
+        require(a["status"] == "ASSESSED" and a["inputCoverage"] == s["coverage"] == "COMPLETE"
+                and s.get("insUnits") in _UNITS and not any(s["lossCounts"].values()), "INCOMPLETE_SOURCE")
+        for row in self._issues.values():
+            if row["severity"] != "RED":
+                continue
+            owner = row.get("groupId")
+            require(owner is not None and row["code"] in _LOCAL_RED and
+                    self._groups[owner]["status"] != "VERIFIED", "BLOCKING_RED_ISSUE")
+        require(a["committedClashes"] == 0, "COMMITTED_CLASH")
+
+    def authorize_auto(self):
+        self._prerequisites()
+        require(self._assembly["automatic3dPlacementAllowed"] is True, "AUTOMATIC_NOT_ALLOWED")
+        return True
+
+    def authorize_group(self, group_id):
+        self._prerequisites()
+        group = self._groups.get(group_id)
+        require(group is not None and group["status"] == "ASSUMED_PREVIEW", "GROUP_NOT_CONFIRMABLE")
+        require(self._assembly["threeDimensionalClashes"] == 0 and
+                not any(r["severity"] == "RED" and r.get("groupId") == group_id for r in self._issues.values()),
+                "GROUP_CONFLICT")
+        return True
+
+    def batch(self, group_ids=None, confirm=False):
+        import copy
+        if isinstance(group_ids, str):
+            group_ids = (group_ids,)
+        source = self._groups if group_ids is None else group_ids
+        active = tuple(dict.fromkeys(source))
+        if confirm:
+            require(bool(active) and group_ids is not None, "CONFIRMATION_REQUIRED")
+            for group in active:
+                self.authorize_group(group)
+        else:
+            self.authorize_auto()
+            require(all(key in self._groups for key in active), "UNKNOWN_GROUP")
+        result = []
+        for group in active:
+            for row in self._ordered.get(group, ()):
+                if (confirm and row["status"] == "ASSUMED_PREVIEW") or (not confirm and row["status"] == "VERIFIED"):
+                    if row["role"] in ("lintel","sill"):
+                        opening = self._owners[row["ownerId"]]
+                        peer = self._owners[opening["peerHostId"]]
+                        # No unplaced second side in a single-group confirmation.
+                        if confirm and peer["status"] != "VERIFIED":
+                            require(peer["groupId"] in active, "OPENING_PEER_UNCONFIRMED")
+                    out = copy.deepcopy(row)
+                    if confirm:
+                        out["status"] = "USER_CONFIRMED"
+                    result.append(out)
+        require(bool(result), "NO_PLACEABLE_MEMBERS")
+        return tuple(result)
+
+    def slice(self, issue_id):
+        issue = self._issues.get(issue_id) or self._groups.get(issue_id)
+        require(issue is not None and issue.get("svgSliceRelPath") is not None, "NO_SLICE")
+        target = safe_path(self.path.parent.joinpath(*_svg_relative(issue["svgSliceRelPath"])))
+        _validate_svg(target)
+        return target

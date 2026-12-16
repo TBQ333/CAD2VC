@@ -1,0 +1,343 @@
+"""Main-thread-only placement transaction. No discovery or CAD geometry here."""
+from copy import deepcopy
+from dataclasses import dataclass
+import math
+import time
+import uuid
+
+
+class PlacementError(RuntimeError):
+    pass
+
+
+class HostUnsupported(PlacementError):
+    pass
+
+
+class HostUncertain(PlacementError):
+    """Native code may have left unproven objects; do not claim a clean rollback."""
+    pass
+
+
+_MARKERS = ("AutoLayout_Managed", "AutoLayout_RunId", "AutoLayout_GroupId",
+            "AutoLayout_EntityId", "AutoLayout_OwnerToken")
+
+
+def _near(a, b, tolerance):
+    return len(a) == len(b) and all(math.isfinite(x) and math.isfinite(y) and
+                                   abs(x-y) <= tolerance for x, y in zip(a,b))
+
+
+def pose_for(row):
+    """Native N/O/A/P matrix in millimetres, retaining the signed catalog origin."""
+    eq = row.get("equipment")
+    if eq is not None:
+        if eq.get("mirrored", False) or not eq.get("vcCatalogHint"):
+            raise HostUnsupported("unresolved exact catalog equipment")
+        if "localOffsetMm" in eq and "catalogOriginToCenterMm" in eq and tuple(eq["localOffsetMm"]) != tuple(eq["catalogOriginToCenterMm"]):
+            raise HostUnsupported("conflicting catalog origin offsets")
+        offset = eq.get("catalogOriginToCenterMm", eq.get("localOffsetMm"))
+        if not isinstance(offset, (list,tuple)) or len(offset) != 3:
+            raise HostUnsupported("missing exact catalog origin offset")
+        x,y = eq["centerMm"]
+        ox,oy,oz = offset
+        c,s=math.cos(math.radians(eq["yawDeg"])),math.sin(math.radians(eq["yawDeg"]))
+        origin = (x-c*ox+s*oy,y-s*ox-c*oy,row["zMinMm"]-oz)
+    else:
+        c,s=1.0,0.0
+        x,y = row["polygonMm"][0] if "polygonMm" in row else row["circleMm"]["centerMm"]
+        origin=(x,y,row["zMinMm"])
+    pose=(c,s,0.0,0.0,-s,c,0.0,0.0,0.0,0.0,1.0,0.0,*origin,1.0)
+    if not all(math.isfinite(i) for i in pose):
+        raise HostUnsupported("nonfinite placement frame")
+    return pose
+
+
+@dataclass
+class _Owned:
+    world: object
+    ref: object
+    markers: dict
+    pose: tuple
+    group: str
+    key: str
+    record: dict
+    marked: bool = False
+
+
+class Placement:
+    def __init__(self, host):
+        self.host=host
+        self._owner=uuid.uuid4().hex
+        self._own={}
+        self._pending=[]
+        self._rows=()
+        self._phase="idle"
+        self._cursor=0
+        self._total=0
+        self._done=0
+        self._run=""
+        self._world=None
+        self._prototypes={}
+        self.last_diagnostics=()
+
+    @property
+    def progress(self):
+        return self._done,self._total
+
+    @property
+    def busy(self):
+        return self._phase!="idle"
+
+    def _same_world(self, world):
+        # The adapter must return the exact retained active-world token.
+        return self.host.world() is world
+
+    def begin(self, rows):
+        if self.busy:
+            raise PlacementError("placement transaction already active")
+        self._world=self.host.world()
+        if self._world is None:
+            raise PlacementError("no active world")
+        pending=[]
+        unique=set()
+        for row in rows:
+            key=row["id"]
+            if key in unique:
+                raise PlacementError("duplicate placement identity")
+            unique.add(key)
+            previous=self._own.get(key)
+            if previous is not None and self._live(previous) and previous.world is self._world:
+                if not self._verified(previous, True) or previous.group!=row["groupId"] or not _near(previous.pose,pose_for(row),.001) or previous.record!=row:
+                    raise PlacementError("active placement differs from previous signed body; clear before replacement")
+                continue
+            pending.append(deepcopy(row))
+        self._rows=tuple(pending)
+        self._pending=[]
+        self._prototypes={}
+        self._run=uuid.uuid4().hex
+        self._total=len(self._rows)
+        self._done=0
+        self._cursor=0
+        self.last_diagnostics=()
+        self._phase="create" if self._rows else "idle"
+
+    def _live(self, item):
+        return self._same_world(item.world) and self.host.contains(item.world,item.ref)
+
+    def _verified(self,item,visible):
+        return (self._live(item) and self.host.get_markers(item.world,item.ref)==item.markers
+                and self.host.get_visible(item.world,item.ref) is visible
+                and self._pose_is(self.host.read_pose(item.world,item.ref),item.pose))
+
+    @staticmethod
+    def _pose_is(actual,expected):
+        return (len(actual)==16 and _near(actual[:12],expected[:12],1.e-6)
+                and _near(actual[12:],expected[12:],.002))
+
+    def _create(self,row):
+        if row["status"] not in ("VERIFIED","USER_CONFIRMED"):
+            raise PlacementError("unsigned placement level")
+        world=self._world
+        expected=pose_for(row)
+        eq=row.get("equipment")
+        source=eq.get("vcCatalogHint") if eq is not None else None
+        before=tuple(self.host.members(world))
+        if source:
+            probe=self._prototypes.get(source)
+            ref=self.host.load(world,source) if probe is None else self.host.clone(world,probe)
+        else:
+            ref=self.host.create(world,row,expected[12:15])
+        if (ref is None or any(ref is old or ref==old for old in before)
+                or any(ref is p.ref for p in self._pending) or any(ref is p.ref for p in self._own.values())
+                or len(tuple(self.host.members(world)))!=len(before)+1):
+            raise HostUncertain("native host returned no provably new component identity")
+        marks=dict(zip(_MARKERS,(True,self._run,row["groupId"],row["id"],self._owner)))
+        item=_Owned(world,ref,marks,expected,row["groupId"],row["id"],row)
+        self._pending.append(item)
+        if not self._live(item):
+            raise PlacementError("new component missing from active world")
+        self.host.set_visible(world,ref,False)
+        self.host.set_markers(world,ref,marks)
+        item.marked=self.host.get_markers(world,ref)==marks
+        if eq is not None:
+            self.host.fit(world,ref,eq)
+            self._prototypes.setdefault(source,ref)
+        self.host.set_pose(world,ref,expected)
+        if not self._verified(item,False):
+            raise PlacementError("placement readback rejected")
+
+    def _remove(self,item,rollback=False):
+        if not self._same_world(item.world):
+            if rollback and self.host.contains(item.world,item.ref):
+                raise PlacementError("pending component remains in original world")
+            return False
+        if not self.host.contains(item.world,item.ref):
+            return False
+        if (item.marked or not rollback) and self.host.get_markers(item.world,item.ref)!=item.markers:
+            raise PlacementError("ownership readback changed; component preserved")
+        if not self.host.can_delete(item.world,item.ref):
+            raise PlacementError("component is attached or has dependent objects; preserved")
+        self.host.delete(item.world,item.ref)
+        if self.host.contains(item.world,item.ref):
+            raise PlacementError("host did not remove managed identity")
+        return True
+
+    def _mark_modified(self,world,*,required=True):
+        mark=getattr(self.host,"mark_layout_modified",None)
+        if not callable(mark):
+            return  # Non-native/in-memory hosts need not have a layout dirty bit.
+        try:
+            if not self._same_world(world):
+                raise PlacementError("original scene not active for dirty readback")
+            mark(world)
+        except Exception:
+            self.last_diagnostics=(*self.last_diagnostics,"LAYOUT_MODIFIED_NOT_VERIFIED")
+            if required:
+                raise PlacementError("layout modified flag could not be verified") from None
+
+    def _finish(self):
+        self._rows=()
+        self._pending=[]
+        self._prototypes={}
+        self._phase="idle"
+        self._cursor=0
+
+    def cancel(self):
+        failed=[]
+        for item in reversed(self._pending):
+            try:
+                self._remove(item,rollback=True)
+            except Exception:
+                failed.append(item)
+        self._finish()
+        if failed:
+            self._pending=list(reversed(failed))
+            self._phase="rollback_hold"
+            self.last_diagnostics=(*self.last_diagnostics,"ROLLBACK_VERIFICATION_FAILED")
+            self._mark_modified(failed[0].world,required=False)
+            raise PlacementError("rollback not fully verified; managed identities retained for explicit retry")
+
+    def step(self,max_items=8,budget_ms=8):
+        if not self.busy:
+            return True
+        if self._phase=="rollback_hold":
+            raise PlacementError("pending rollback must be retried")
+        if type(max_items) is not int or not 1 <= max_items <= 128:
+            raise ValueError("invalid placement batch length")
+        if not math.isfinite(budget_ms) or not 0 < budget_ms <= 30:
+            raise ValueError("invalid placement time budget")
+        deadline=time.monotonic()+budget_ms/1000
+        try:
+            for count in range(max_items):
+                if count and time.monotonic()>=deadline:
+                    break
+                if not self._same_world(self._world):
+                    raise PlacementError("world changed during placement")
+                i=self._cursor
+                if self._phase=="create":
+                    row=self._rows[i]
+                    self._create(row)
+                    self._cursor=i+1
+                    self._done=i+1
+                    if self._cursor==self._total:
+                        self._phase,self._cursor="PLACEMENT_BARRIER",0
+                elif self._phase=="PLACEMENT_BARRIER":
+                    if not self._verified(self._pending[i],False):
+                        raise PlacementError("PLACEMENT_BARRIER readback failed")
+                    self._cursor=i+1
+                    if self._cursor==len(self._pending):
+                        self._phase,self._cursor="publish",0
+                elif self._phase=="publish":
+                    item=self._pending[i]
+                    if not self._verified(item,False):
+                        raise PlacementError("placement identity changed after barrier")
+                    self.host.set_visible(item.world,item.ref,True)
+                    if not self._verified(item,True):
+                        raise PlacementError("publish readback refused")
+                    self._cursor=i+1
+                    if self._cursor==len(self._pending):
+                        self._phase,self._cursor="final_barrier",0
+                else:
+                    if not self._verified(self._pending[i],True):
+                        raise PlacementError("published placement identity changed")
+                    self._cursor=i+1
+                    if self._cursor==len(self._pending):
+                        self._mark_modified(self._world)
+                        self._own.update((item.key,item) for item in self._pending)
+                        self._finish()
+                        return True
+            return False
+        except Exception as error:
+            self.last_diagnostics=(str(error),)
+            self.cancel()
+            if isinstance(error,HostUncertain):
+                self.last_diagnostics=(*self.last_diagnostics,"UNPROVEN_NATIVE_MUTATION")
+                self._mark_modified(self._world,required=False)
+                raise PlacementError("cannot verify full native rollback: "+str(error)) from error
+            raise PlacementError("placement rejected; transaction rolled back: "+str(error)) from error
+
+    def _clear(self, group=None):
+        if self.busy:
+            raise PlacementError("cannot clear during placement")
+        targets=[item for item in self._own.values() if self._same_world(item.world) and
+                 (group is None or item.group==group)]
+        for item in targets:
+            if self._live(item) and (self.host.get_markers(item.world,item.ref)!=item.markers
+                                    or not self.host.can_delete(item.world,item.ref)):
+                raise PlacementError("clear preflight failed; scene unchanged")
+        removed=0
+        active=self.host.world()
+        try:
+            for item in reversed(targets):
+                removed+=self._remove(item)
+                self._own.pop(item.key,None)
+        except Exception:
+            # A native delete may throw after side effects; flag the
+            # original world rather than claim a complete clear.
+            self._mark_modified(active,required=False)
+            raise
+        if removed:
+            self._mark_modified(active)
+        return removed
+
+    def clear(self):
+        return self._clear()
+
+    def undo_group(self,group_id):
+        return self._clear(group_id)
+
+    def navigate(self,x,y):
+        world=self.host.world()
+        if (world is None or not all(math.isfinite(t) and abs(t)<=1.e9 for t in (x,y))):
+            return False
+        prior=self.host.read_camera(world)
+        if prior is None:
+            return False
+        eye,look=prior
+        if not all(math.isfinite(t) for t in (*eye,*look)):
+            return False
+        offset=tuple(a-b for a,b in zip(eye,look))
+        if not 25<=math.hypot(*offset)<=250000:
+            return False
+        target=(x,y,look[2])
+        new_eye=tuple(a+b for a,b in zip(target,offset))
+        if not all(abs(t)<=1.e9 for t in new_eye):
+            return False
+        try:
+            self.host.set_camera(world,new_eye,target)
+            result=self.host.read_camera(world)
+            if result is not None and _near(result[0],new_eye,.02) and _near(result[1],target,.02):
+                return True
+        except Exception:
+            pass
+        try:
+            if self._same_world(world):
+                self.host.set_camera(world,eye,look)
+                result=self.host.read_camera(world)
+                if result is not None and _near(result[0],eye,.02) and _near(result[1],look,.02):
+                    return False
+        except Exception:
+            pass
+        self.last_diagnostics=("CAMERA_RESTORE_NOT_VERIFIED",)
+        return False
