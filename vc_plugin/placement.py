@@ -111,6 +111,26 @@ class Placement:
             counts[role] = counts.get(role, 0) + 1
         return counts
 
+    def managed_summary(self):
+        """Current-world committed receipts; no native member scan during UI ticks."""
+        if not self._own:
+            return {}, frozenset(), 0
+        active = self.host.world()
+        records, groups = {}, set()
+        bodies = 0
+        for item in self._own.values():
+            if item.world is not active or active is None:
+                continue
+            bodies += 1
+            role = item.record["role"]
+            groups.add(item.group)
+            if role == "fence_post":
+                continue  # A post is a managed part, not an extra fence span.
+            if role in ("lintel", "sill"):
+                role = "opening"
+            records.setdefault(role, set()).add(item.record["ownerId"])
+        return {role:len(owners) for role, owners in records.items()}, frozenset(groups), bodies
+
     def managed_owner_ids(self):
         """The active world only, and only roots this transaction published."""
         active = self.host.world()

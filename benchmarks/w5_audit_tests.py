@@ -159,6 +159,148 @@ class ReleaseGate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"candidate differs"):
                 pack.stage_cohort(s,"b"*64,"007")
 
+    def test_008_release_preserves_prior_exact_gates_and_requires_new_counter(self):
+        from w5_eval import checked_counts
+        old=b"PASS topology=21 hotEdges=2100 ms=26 peakBytes=72151040\nPASS total=68\nPASS cad007=20\n"
+        new=old+b"PASS cad008=52\n"
+        digest="f"*64
+        self.assertEqual(checked_counts(digest,new,"008"),{
+            "engineSelftestCount":68,"topologySelftestCount":21,
+            "cad007SelftestCount":20,"cad008SelftestCount":52})
+        for raw in (old,new+new,new.replace(b"cad008=52",b"cad008=520"),new.replace(b"cad008=52",b"cad008=31"),
+                    new.replace(b"cad007=20",b"cad007=19"),new.replace(b"topology=21",b"topology=20"),
+                    new.replace(b"total=68",b"total=69")):
+            with self.assertRaises(ValueError):
+                checked_counts(digest,raw,"008")
+        for previous in ("006","007"):
+            with self.assertRaises(ValueError):
+                checked_counts(digest,new,previous)
+        self.assertEqual(checked_counts(digest,old,"007")["cad007SelftestCount"],20)
+        with self.assertRaises(ValueError):
+            checked_counts(pack.W5_ENGINE,b"PASS total=63\n","008")
+
+    def test_isolated_008_paths_and_missing_wrong_profile_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(pack,"ROOT",Path(tmp)), \
+                patch.object(pack,"source_cohort",return_value="d"*64):
+            home=Path(tmp)/"benchmarks"/"out"
+            home.mkdir(parents=True)
+            stage=pack.out_dir("r1","stage","008")
+            self.assertEqual(stage,home/"cad2vc-008-stage-r1")
+            self.assertEqual(pack.out_dir("r1","qa","008"),home/"cad2vc-008-qa-r1")
+            self.assertEqual(pack.out_dir("r1","backup","008"),home/"cad2vc-008-backup")
+            self.assertEqual(pack.out_dir("different","backup","008"),home/"cad2vc-008-backup")
+            stage.mkdir()
+            receipt=stage/"PACKAGES_MANIFEST.json"
+            for other in ("006","007"):
+                receipt.write_bytes(pack.jbytes(dict(releaseProfile=other,engineSha256="a"*64,sourceCohortSha256="d"*64)))
+                with self.assertRaises(ValueError):
+                    pack.stage_cohort(stage,"a"*64,"008")
+            receipt.write_bytes(pack.jbytes(dict(releaseProfile="008",engineSha256="a"*64,sourceCohortSha256="d"*64)))
+            self.assertEqual(pack.stage_cohort(stage,"a"*64,"008"),"d"*64)
+
+    def test_008_native_receipt_pins_case_roles_and_rollback_ownership(self):
+        import copy
+        with tempfile.TemporaryDirectory() as tmp:
+            qa=Path(tmp)
+            f=qa/"native-receipt.json"
+            engine,cohort="a"*64,"b"*64
+            full,manifest="c"*64,"d"*64
+            commit,tree="1"*40,"2"*40
+            owner_input,synthetic_input="5"*64,"6"*64
+            static={"manifestSha256":manifest,"packages":[{"vcVersion":"5.2","edition":"Full","sha256":full}]}
+            case=dict(inputSha256=synthetic_input,outcome="PASS",geometryVerified=True,
+                      placed=dict(walls=160,columns=121,fences=6,openings=0,equipment=0),
+                      timingsMs=dict(analysis=22000,index=0,placement=500,total=22500),
+                      assetIndex=dict(requested=0,opened=0),equipmentOutcome="ABSTAINED_NO_CERTIFIED_ASSET",
+                      physical=dict(rightHanded=True,checkedInNativeWorld=True,collisionPairs=0,
+                                    openingIntrusions=0,unverifiedPlacements=0,unexpectedPlacements=0),
+                      clear=dict(managedBefore=287,managedAfter=0,managedRemoved=287,rollbackRequired=False,
+                                 originalsBeforeSha256="7"*64,originalsAfterSha256="7"*64,originalMarkerUnchanged=True,
+                                 originalMarkerIndependent=True,originalMarkerBeforeSha256="8"*64,
+                                 originalMarkerAfterSha256="8"*64))
+            pins=dict(schema="cad2vc-native-receipt.v1",releaseProfile="008",result="PASS",
+                      engineSha256=engine,sourceCohortSha256=cohort,manifestSha256=manifest,vc52FullSha256=full,
+                      testedCommit=commit,testedTree=tree,nativeInstalled=True,independentReview=True,
+                      nativeVersion="5.2.0.123")
+            receipt={**pins,"cases":{"synthetic":case,"authorizedReal":{**copy.deepcopy(case),"inputSha256":owner_input}}}
+            args=SimpleNamespace(tested_commit=commit,tested_tree=tree,real_input_sha=owner_input,
+                                 synthetic_input_sha=synthetic_input,native_report_sha="9"*64)
+            summary_paths={"synthetic":"native-synthetic-summary.json","authorizedReal":"native-authorized-real-summary.json"}
+
+            def emit(z,summary_overrides=None):
+                native=z["cases"]
+                for name,case_ in native.items():
+                    bound={k:v for k,v in z.items() if k!="cases"}
+                    bound.update(schema="cad2vc-native-case-summary.v1",caseId=name,
+                                 case={k:v for k,v in case_.items() if k!="localEvidenceSha256"})
+                    if summary_overrides:
+                        bound.update(summary_overrides)
+                    data=pack.jbytes(bound)
+                    (qa/summary_paths[name]).write_bytes(data)
+                    case_["localEvidenceSha256"]=pack.sha(data)
+                raw=pack.jbytes(z)
+                f.write_bytes(raw)
+                args.native_report_sha=pack.sha(raw)
+
+            with patch.object(pack,"_verify_git_cohort") as verify_git:
+                with self.assertRaises(FileNotFoundError):
+                    pack.verify_native(qa,args,static,engine,cohort)
+                candidate=copy.deepcopy(receipt)
+                emit(candidate)
+                saved=args.native_report_sha
+                args.native_report_sha="9"*64
+                with self.assertRaisesRegex(ValueError,"native receipt digest"):
+                    pack.verify_native(qa,args,static,engine,cohort)
+                args.native_report_sha=saved
+                pack.verify_native(qa,args,static,engine,cohort)
+                verify_git.assert_called_once_with(commit,tree)
+                verify_git.reset_mock()
+                summary=qa/summary_paths["authorizedReal"]
+                original=summary.read_bytes()
+                summary.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    pack.verify_native(qa,args,static,engine,cohort)
+                summary.write_bytes(original+b" ")
+                with self.assertRaisesRegex(ValueError,"native summary digest"):
+                    pack.verify_native(qa,args,static,engine,cohort)
+                candidate["cases"]["authorizedReal"]["localEvidenceSha256"]=candidate["cases"]["synthetic"]["localEvidenceSha256"]
+                raw=pack.jbytes(candidate)
+                f.write_bytes(raw)
+                args.native_report_sha=pack.sha(raw)
+                with self.assertRaisesRegex(ValueError,"reused the same summary"):
+                    pack.verify_native(qa,args,static,engine,cohort)
+                emit(copy.deepcopy(receipt),{"releaseProfile":"007"})
+                with self.assertRaisesRegex(ValueError,"native summary candidate or case mismatch"):
+                    pack.verify_native(qa,args,static,engine,cohort)
+                for tamper in (
+                    lambda z:z.update(vc52FullSha256="f"*64),
+                    lambda z:z.update(testedTree="f"*40),
+                    lambda z:z.update(independentReview=False),
+                    lambda z:z.update(nativeVersion="5.1.0"),
+                    lambda z:z["cases"]["authorizedReal"].update(inputSha256="f"*64),
+                    lambda z:z["cases"]["synthetic"].update(inputSha256="f"*64),
+                    lambda z:z["cases"]["authorizedReal"]["placed"].update(fences=0),
+                    lambda z:z["cases"]["authorizedReal"]["placed"].update(columns=0),
+                    lambda z:z["cases"]["synthetic"].update(equipmentOutcome="VERIFIED"),
+                    lambda z:z["cases"]["synthetic"]["clear"].update(managedAfter=1),
+                    lambda z:z["cases"]["synthetic"]["clear"].update(originalsAfterSha256="f"*64),
+                    lambda z:z["cases"]["synthetic"]["clear"].update(originalMarkerAfterSha256="f"*64),
+                    lambda z:z["cases"]["synthetic"]["clear"].update(originalMarkerIndependent=False),
+                    lambda z:z["cases"]["synthetic"]["clear"].update(rollbackRequired=True),
+                    lambda z:z["cases"]["synthetic"]["physical"].update(collisionPairs=1),
+                    lambda z:z["cases"]["synthetic"]["physical"].update(openingIntrusions=1),
+                    lambda z:z["cases"]["synthetic"]["physical"].update(unverifiedPlacements=1),
+                    lambda z:z["cases"]["synthetic"]["timingsMs"].update(index=1),
+                    lambda z:z["cases"]["synthetic"]["timingsMs"].update(total=22100),
+                ):
+                    candidate=copy.deepcopy(receipt)
+                    tamper(candidate)
+                    emit(candidate)
+                    with self.assertRaises(ValueError):
+                        pack.verify_native(qa,args,static,engine,cohort)
+                verify_git.assert_not_called()
+
+
     def test_reject_paths_before_touching_output(self):
         for tag in ("", "..", "a/../x","x:y","a\\b",".","b ","a"*33):
             with self.assertRaises(ValueError):

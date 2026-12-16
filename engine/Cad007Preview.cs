@@ -21,11 +21,13 @@ internal sealed partial class Assembly3d
         var bodiesSeen=new HashSet<string>();
         var obstacles=new Index<SolidRegion>(r.Source.Obstructions,s=>s.Bounds);
         var fences=r.Fences.ToDictionary(f=>f.Id);
+        var columnIds=r.Columns.Select(c=>c.Id).ToHashSet(StringComparer.Ordinal);
         foreach(var body in bodies)
         {
             bodiesSeen.Add(body.OwnerId);
             if(obstacles.Query(body.Bounds.Grow(Assembly3dGeometry.Tol)).Any(s=>
-                !fences.TryGetValue(body.OwnerId,out var f)||!r.Source.OwnPost(s,f.Edge)))
+                (!columnIds.Contains(body.OwnerId)||ColumnTouchesObstruction(body,s.Polygon))&&
+                (!fences.TryGetValue(body.OwnerId,out var f)||!r.Source.OwnPost(s,f.Edge))))
             {
                 // Conservative even for concave fills, intentionally counting
                 // exact boundary contact against unknown physical material.
@@ -91,7 +93,7 @@ internal sealed partial class Assembly3d
         foreach(var f in r.Fences)
             if(structural.Contains(f.Id)&&groups.TryGetValue(f.GroupId,out var g)&&g.Kind=="fence_ring"&&
                g.Evidence.Contains("supported_boundary")&&g.Evidence.Contains("outside_dense_leaf_or_cluster")&&
-               g.Evidence.Any(v=>v is "safety_anchor" or "swing_gap" or "post_support" or "modular_perimeter")) clear.Add(f.Id);
+               g.Evidence.Any(v=>v is "safety_anchor" or "swing_gap" or "post_support" or "modular_perimeter" or "safety_perimeter")) clear.Add(f.Id);
         // The user's expressly approved subset also has to be geometrically
         // self-contained, even if every physical part is individually clear.
         queue=new Queue<string>(owners.Select(e=>e.Id).Where(id=>!clear.Contains(id)));

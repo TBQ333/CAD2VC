@@ -21,7 +21,7 @@ from w5_runtime import CASES
 REPO=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(REPO/"tools"))
 from audit_packages import (AuditError,audit_dist,checked_local,file_sha,read_json,require,validated_entries)
-from build_portable_packages import expected_counts,stage_cohort,verify_case
+from build_portable_packages import expected_counts,out_dir,stage_cohort,verify_case
 
 OLD="dot-wave3-source-final"
 OLD_SHA="00b4d1a98e39f33c00817d9f9fb9783e4c103489a3b97847bd80645a93031ae7"
@@ -89,12 +89,14 @@ def checked_counts(engine_sha,stdout,profile="006"):
     total,topology=counts["engineSelftestCount"],counts["topologySelftestCount"]
     summaries=[x for x in stdout.splitlines() if x.startswith(b"PASS total=")]
     tiles=[x.split(maxsplit=2)[1] for x in stdout.splitlines() if x.startswith(b"PASS topology=")]
-    cad007=[x for x in stdout.splitlines() if x.startswith(b"PASS cad007=")]
-    extra=counts.get("cad007SelftestCount")
     require(summaries==[f"PASS total={total}".encode()] and
-            tiles==([f"topology={topology}".encode()] if topology else []) and
-            cad007==([f"PASS cad007={extra}".encode()] if extra is not None else []),
-            "INSTALLED_EXE_SELFTEST_COUNTS")
+            tiles==([f"topology={topology}".encode()] if topology else []),"INSTALLED_EXE_SELFTEST_COUNTS")
+    for lane in ("cad007","cad008"):
+        prefix=f"PASS {lane}=".encode()
+        observed=[x for x in stdout.splitlines() if x.startswith(prefix)]
+        wanted=counts.get(lane+"SelftestCount")
+        require(observed==([prefix+str(wanted).encode()] if wanted is not None else []),
+                "INSTALLED_EXE_SELFTEST_COUNTS")
     return counts
 
 
@@ -198,7 +200,7 @@ def exercise(args,report_home):
     meta=read_json(aggregate.read_bytes(),"QA_COHORT")
     engine_sha=args.engine_sha.lower()
     profile=args.release_profile
-    require(meta.get("releaseProfile","006")==profile and (profile!="007" or "sourceCohortSha256" in meta),
+    require(meta.get("releaseProfile","006")==profile and (profile=="006" or "sourceCohortSha256" in meta),
             "WRONG_RELEASE_PROFILE")
     cohort=stage_cohort(args.dist,engine_sha,profile) if "sourceCohortSha256" in meta else None
     (report_home/"static.json").write_text(json.dumps(static,sort_keys=True,indent=2)+"\n",encoding="utf-8")
@@ -279,10 +281,14 @@ def main(argv=None):
     parser.add_argument("--engine-sha",required=True)
     parser.add_argument("--catalog-sha",required=True)
     parser.add_argument("--run",required=True)
-    parser.add_argument("--release-profile",choices=("006","007"),default="006")
+    parser.add_argument("--release-profile",choices=("006","007","008"),default="006")
     args=parser.parse_args(argv)
     require(os.name=="nt" and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",args.run) is not None,
             "WRONG_ENVIRONMENT_OR_RUN_ID")
+    if args.release_profile=="008":
+        lane=re.fullmatch(r"cad2vc-008-qa-([A-Za-z0-9_-]{1,32})",args.run)
+        require(lane is not None,"WRONG_008_RUN_ID")
+        require(checked_local(args.dist,True)==out_dir(lane.group(1),"stage","008"),"WRONG_008_STAGED_SET")
     report_home=checked_local(REPO/"benchmarks"/"out",True)/args.run
     report_home.mkdir()
     try:

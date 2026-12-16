@@ -241,6 +241,8 @@ internal static class Checks
         TopologyChecks.Run();
         int extra=Cad007Checks.Run()+Cad007LostChecks.Run();
         Console.WriteLine($"PASS cad007={extra}");
+        int cad008=Cad008WallColumnChecks.Run()+Cad008FenceChecks.Run()+Cad008EquipmentChecks.Run();
+        Console.WriteLine($"PASS cad008={cad008}");
         Console.WriteLine($"PASS total={count}");
         return 0;
     }

@@ -1,5 +1,4 @@
 """Native VC Python 3 command. Installed as a command, not run as a script."""
-from itertools import islice
 import os
 from pathlib import Path
 import sys
@@ -165,7 +164,9 @@ class Panel:
         self._buttons, self._bindings = [], []
         self._fields = {}
         self._view_token = object()
-        self._overview_key = self._overview_text = self._preview_bp = None
+        self._overview_bp = self._preview_bp = None
+        self._overview_key = self._overview_text = None
+        self._overview_facts = {}, 0, None
         self._log = None
         self._host = VcHost(app)
         self.session = Session(Placement(self._host),
@@ -243,6 +244,8 @@ class Panel:
             "CLEAR_EXISTING_MANAGED_FIRST": "已有托管组，请先清场再执行",
             "NO_SAFE_PREVIEW_STRUCTURES": "没有满足安全条件的预览结构，未放置",
             "NO_EXACT_LOCAL_ASSET": "未找到经核验的本机设备，未放置",
+            "STRUCTURE_HARD_BLOCK": "本组含未通过物理安全核验的结构，未放置",
+            "UNDO_DEPENDENCY_CLEAR_ALL": "本组与其他托管组共用结构，请一键清场",
             "SELECT_DWG_OR_DXF": "请填写原始 DWG 或 DXF 路径",
             "SESSION_BUSY": "任务进行中，请先取消或等待完成",
         }
@@ -311,21 +314,49 @@ class Panel:
         message = self._safe_code(s.error) if s.error else "请核对托管对象"
         self._notice("失败 · " + code + " · " + message)
 
-    def _overview(self, bp):
-        # groups / issues are defensive deep copies. Never copy the entire
-        # diagnostic ledger once per placement step.
-        skipped = self.session.skipped_assets
-        key = (bp, len(skipped), id(skipped))
+    def _overview(self, bp, placed):
+        # Committed native transactions, never analysed envelopes. Cache
+        # diagnostic facts by blueprint and formatted counts by commit state.
+        counts, groups, bodies = placed if placed is not None else ({}, frozenset(), 0)
+        if self._overview_bp is not bp:
+            preview, attention = {}, {}
+            if bp is not None:
+                try:
+                    for row in bp.preview_batch():
+                        if row["status"] == "USER_CONFIRMED" and row["role"] != "fence_post":
+                            preview.setdefault(row["groupId"], set()).add(row["ownerId"])
+                except self._err:
+                    # No safety clearance means no actionable bulk preview.
+                    pass
+                for key, issue in bp.issues.items():
+                    if issue["severity"] == "RED":
+                        cause = (issue.get("groupId"), issue["code"], issue["summary"],
+                                 tuple(issue["positionMm"]))
+                        attention.setdefault(cause, key)
+            first = (next((key for cause, key in attention.items() if cause[0] is None), None)
+                     or next(iter(attention.values()), None))
+            self._overview_facts = preview, len(attention), first
+            self._overview_bp = bp
+        key = bp, placed is not None, tuple(sorted(counts.items())), groups, bodies, len(self.session.skipped_assets)
         if self._overview_key != key:
-            groups, issues = bp.groups, bp.issues
-            red = sum(i["severity"] == "RED" for i in issues.values())
-            note = ("未放置 {} 设备组：".format(len(skipped)) +
-                    "；".join("{} {}".format(g, x) for g, x in islice(skipped.items(), 8)) + "。") if skipped else ""
-            gp = ["{} {}".format(k, v["status"]) for k, v in islice(groups.items(), 10)]
-            ip = ["{} {}".format(k, v["code"]) for k, v in islice(issues.items(), 10)]
-            self._overview_text = note + "{} 组 / {} 问题（{} 红灯）：".format(
-                len(groups), len(issues), red) + " | ".join(gp + ip)
-            self._overview_key = key
+            text = "已布置：墙 {} / 柱 {} / 围栏 {} / 门洞 {} / 设备 {}（本会话已提交）".format(
+                counts.get("wall_body", 0), counts.get("column", 0), counts.get("fence_panel", 0),
+                counts.get("opening", 0), counts.get("equipment", 0))
+            if bodies:
+                text += "；共 {} 个托管实体，门洞仅计已装配开口".format(bodies)
+            if placed is None:
+                text = "已布置：暂无法读取本会话托管计数"
+            if bp is not None:
+                preview, red, first = self._overview_facts
+                pending = [len(owners) for group, owners in preview.items() if group not in groups]
+                text += ("；可确认预览：{} 组（{} 件）".format(len(pending), sum(pending))
+                         if placed is not None else "；可确认预览：暂不可核实")
+                text += "；待关注红灯：{} 项".format(red)
+                if first is not None:
+                    text += "（可导航问题 {}）".format(first)
+                if self.session.skipped_assets:
+                    text += "；{} 个设备组未布置（本机资产未获核验）".format(len(self.session.skipped_assets))
+            self._overview_key, self._overview_text = key, text
         return self._overview_text
 
     def refresh(self):
@@ -343,13 +374,22 @@ class Panel:
                    "COMPLETE": "已完成", "CANCELLING": "正在取消", "CANCELLED": "已取消",
                    "FAILED": "拒绝或失败", "COMPLETED_WITH_ISSUES": "完成；部分资产缺失或不支持"}
         status = chinese.get(state, state)
+        try:
+            # A failed native rollback may leave unproved components. The
+            # retained receipts are not a successful partial placement.
+            managed = (None if s.error in ("PLACEMENT_ROLLBACK_REQUIRED", "UNPROVEN_NATIVE_MUTATION")
+                       else s.placement.managed_summary())
+        except Exception:
+            managed = None
+            self._record("MANAGED_RECEIPT_UNAVAILABLE", once=True)
         if state == "READING":
             status = "后台分析中 · " + s.status_stage
         elif state == "PLACING":
             done, total = s.placement.stage_progress
             status = "{} · {} / {} 步".format(s.status_stage, done, total)
         elif state in ("COMPLETE", "COMPLETED_WITH_ISSUES"):
-            status += " · 本会话托管 {} 件".format(sum(s.placement.managed_counts().values()))
+            if managed is not None:
+                status += " · 本会话托管 {} 件".format(managed[2])
         if s.error:
             status += " · " + self._safe_code(s.error)
             self._record("ERROR " + self._safe_code(s.error), once=True)
@@ -361,10 +401,7 @@ class Panel:
         if self._log and self._fields["status"].Value == status:
             self._record("PANEL_READBACK", once=True)
         bp = s.blueprint
-        if bp is None:
-            self._overview_key = self._overview_text = None
-        self._set("overview", self._overview(bp) if bp else
-                  (status if state in ("READING", "CANCELLING") else ""))
+        self._set("overview", self._overview(bp, managed))
         if state != "PLACING" or self._preview_bp is not bp:
             self._set("preview", s.preview_summary())
             self._preview_bp = bp

@@ -656,24 +656,37 @@ class Blueprint:
                 if part["zMinMm"] != lo or part["zMaxMm"] != hi:
                     return False
             if kind == "columns":
-                return (g["kind"] == "column_grid" and g["memberCount"] >= 4 and
-                        tags == {"non_collinear_lattice", "occupied_corners", "rack_spacing_veto"} and
+                grid = {"non_collinear_lattice", "occupied_corners", "rack_spacing_veto"}
+                # Only the engine's independently certified VERIFIED subset
+                # may have shrunk below four members after splitting a lattice.
+                split = (self.engine_version == "0.3.1" and row["status"] == "VERIFIED" and
+                         tags == grid | {"per_owner_physical_clearance"} and owner not in self._hard_held
+                         and g["memberCount"] >= 1)
+                return (g["kind"] == "column_grid" and
+                        (split or (tags == grid and g["memberCount"] >= 4)) and
                         row.get("shape") in ("rect", "circle", "h_steel") and
                         all(in_range(row.get(k), 200, 1500) for k in ("widthMm", "depthMm")) and
                         row.get("assumptionNote") == "height assumed")
             length = math.dist(_xy(row.get("startMm")), _xy(row.get("endMm")))
             if kind == "walls":
                 source = row.get("sourceKind")
-                return (g["kind"] == "wall_partition" and
-                        source in ("medial_axis_double", "wide_polyline", "hatch_solid") and
-                        tags == {source, "measured_common_support", "height_unconfirmed"} and
+                if source not in ("medial_axis_double", "wide_polyline", "hatch_solid"):
+                    return False
+                measured = {source, "measured_common_support", "height_unconfirmed"}
+                exterior = (self.engine_version == "0.3.1" and source == "medial_axis_double" and
+                            tags == measured | {"exterior_rail_continuity"} and owner not in self._hard_held and
+                            sourced(row, 2) and len(row["sourceIds"]) == 2 and
+                            in_range(row.get("thicknessMm"), 100, 500))
+                return (g["kind"] == "wall_partition" and (tags == measured or exterior) and
                         sourced(row, 2 if source == "medial_axis_double" else 1) and
                         in_range(row.get("thicknessMm"), 50, 1200) and 299.999 <= length <= 4000000 and
                         in_range(row.get("elevationMm"), 0, 0) and
                         row.get("assumptionNote") == "height and elevation assumed")
             base = {"outside_dense_leaf_or_cluster", "supported_boundary"}
-            proof = {"safety_anchor", "swing_gap", "post_support", "modular_perimeter"}
-            return (g["kind"] == "fence_ring" and base < tags <= base | proof and
+            proof = {"safety_anchor", "swing_gap", "post_support", "modular_perimeter", "safety_perimeter"}
+            detail = {"dashed_perimeter", "perimeter_cadence", "corridor_perimeter"}
+            return (g["kind"] == "fence_ring" and base <= tags <= base | proof | detail and
+                    bool(tags & proof) and
                     0 < length <= 4000000 and row.get("assumptionNote") == "height assumed" and
                     any(p["role"] == "fence_panel" for p in parts))
 

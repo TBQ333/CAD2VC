@@ -24,7 +24,13 @@ internal sealed partial class Spatial
         var hot=new Index<Box>(quarantined.Select(z=>z.Area.Grow(.05)),b=>b);
         var strokes=plan.Edges.Where(e=>Candidate(e)&&(quarantined.Count==0||!hot.Query(e.Box).Any())).ToArray();
         var nearby=new Index<Seg>(strokes,e=>e.Box);
-        var postIx=new Index<Section>(posts,p=>new(p.Center,p.Center));
+        // Terminal fragments come only from actual, exterior closed sections;
+        // a copy's extents, bolt circles and dense rack feet do not count.
+        var postIx=new Index<Section>(posts.Concat(plan.Terminals),p=>new(p.Center,p.Center));
+        var ticks=new Index<Seg>(plan.Edges.Where(e=>e.Length is >=30 and <250 &&
+            e.Width==0&&!ambiguousIds.Contains(e.Id)),e=>e.Box);
+        var releasedTerminals=new HashSet<string>();
+        var terminalIds=plan.Terminals.Select(t=>t.Id).ToHashSet();
         Section? Anchor(V p)=>postIx.Query(Box.Of(p,p).Grow(120))
             .Where(s=>s.Center.Distance(p)<=s.Width*.65+5)
             .OrderBy(s=>s.Center.Distance(p)).ThenByDescending(s=>s.Width).FirstOrDefault();
@@ -86,24 +92,79 @@ internal sealed partial class Spatial
                 continue;
             }
             int device=-1, deviceWork=0;
-            var inside=islandIx.Query(face.Bounds).Where(i=>face.Inside(islands[i].Mid)).ToArray();
-            foreach(int i in inside)
+            bool crossing=false;
+            double nearest=double.PositiveInfinity,occupiedArea=0;
+            HashSet<Box> supportedIslands=[];
+            var candidates=islandIx.Query(face.Bounds.Grow(150)).Distinct().Take(4097).ToArray();
+            if(candidates.Length>4096)
+            {
+                Hold(face.Bounds.Mid,"ISLAND_BOUNDARY_BUDGET");
+                foreach(var s in actual)markings.Add(s.Id);
+                continue;
+            }
+            bool inside=false;
+            foreach(int i in candidates)
             {
                 var box=islands[i];
+                deviceWork+=face.Ring.Length;
+                if(deviceWork>1_000_000)break;
+                bool centerInside=face.Inside(box.Mid);
+                inside|=centerInside;
+                if(room)continue;
                 var hull=islandHull.GetValueOrDefault(box)??Hull.Corners(box);
-                if(hull.Length<3||!hull.All(face.Inside)) continue;
-                double clearance=double.PositiveInfinity;
-                foreach(var s in actual)
-                for(int k=0;k<hull.Length;k++)
+                if(hull.Length<3)
                 {
-                    if(++deviceWork>1_000_000) {Hold(face.Bounds.Mid,"ISLAND_BOUNDARY_BUDGET"); break;}
-                    clearance=Math.Min(clearance,Hull.Distance(s,new(hull[k],hull[(k+1)%hull.Length],"")));
+                    if(centerInside)crossing=true;
+                    continue;
                 }
-                if(deviceWork>1_000_000) break;
-                if(clearance is >=399.99 and <=2800.01) { device=i; break; }
+
+                // Inspect every nearby convex hull, not just those whose
+                // centres lie inside. A genuine opening contributes no
+                // physical rail to this test; its own clearance gate is below.
+                double clearance=double.PositiveInfinity;
+                foreach(var rail in actual)
+                {
+                    if(++deviceWork>1_000_000)break;
+                    if(!centerInside&&!rail.Box.Grow(150).Touch(box))continue;
+                    double minCross=double.PositiveInfinity,maxCross=double.NegativeInfinity;
+                    for(int k=0;k<hull.Length;k++)
+                    {
+                        if(++deviceWork>1_000_000)break;
+                        V a=hull[k],b=hull[(k+1)%hull.Length];
+                        clearance=Math.Min(clearance,Hull.Distance(rail,new(a,b,"")));
+                        double side=(b-a).Cross(rail.Mid-a);
+                        minCross=Math.Min(minCross,side);maxCross=Math.Max(maxCross,side);
+                    }
+                    if(deviceWork>1_000_000)break;
+                    // Hull.Contains(rail midpoint) for either winding handles
+                    // a huge enclosing hull whose edges never touch this rail.
+                    if(minCross>=-1e-6||maxCross<=1e-6)clearance=0;
+                    if(clearance<149.999999){crossing=true;break;}
+                }
+                if(deviceWork>1_000_000)break;
+                if(!centerInside)continue;
+                if(hull.Length>(1_000_000-deviceWork)/face.Ring.Length)
+                {deviceWork=1_000_001;break;}
+                deviceWork+=hull.Length*face.Ring.Length;
+                if(!hull.All(face.Inside))continue;
+                // Disconnected process cells retain separate shapes rather
+                // than inventing equipment across the aisles between them.
+                if(clearance<nearest) {nearest=clearance;device=i;}
+                if(supportedIslands.Add(box))
+                {
+                    double area=0;
+                    for(int j=1;j<hull.Length-1;j++)area+=(hull[j]-hull[0]).Cross(hull[j+1]-hull[0]);
+                    occupiedArea+=Math.Abs(area)*.5;
+                }
             }
-            if(deviceWork>1_000_000) {foreach(var s in actual) markings.Add(s.Id);continue;}
-            if(inside.Length>0 && !room)
+            if(deviceWork>1_000_000)
+            {
+                Hold(face.Bounds.Mid,"ISLAND_BOUNDARY_BUDGET");
+                foreach(var s in actual)markings.Add(s.Id);
+                continue;
+            }
+            if(crossing||nearest>4500.000001)device=-1;
+            if(inside&&!room)
             {
                 bool rhythm=actual.Any(e=>
                 {
@@ -120,14 +181,22 @@ internal sealed partial class Spatial
                 // A precision-cut, repeated structural perimeter is usable as
                 // a reviewable preview, never as a self-authorizing fence.
                 bool modules=ModularBoundary(actual,face);
+                var perimeter=device<0?new Perimeter(false,false,false,false):
+                    PerimeterEvidence(actual,face,ticks,nearby,supportedIslands.Count,occupiedArea/face.Area);
                 bool veto=words.Query(face.Bounds.Grow(150)).Where(l=>l.Mark||l.Transport)
                     .Any(l=>face.Inside(l.At)||actual.Any(e=>e.Dist(l.At)<150));
                 bool swinging=face.Ring.Any(e=>e.Id[0]=='~'&&Hinge(e.A,e.B,60)!=null);
                 bool anchored=postIx.Query(face.Bounds.Grow(120)).Where(p=>actual.Any(s=>s.Dist(p.Center)<=p.Width*.65+5))
                     .Select(p=>p.Center).Distinct().Take(3).Count()==3;
-                if(device>=0&&!veto&&(rhythm||marked||swinging||anchored||modules))
+                if(device>=0&&!veto&&(rhythm||marked||swinging||anchored||modules||perimeter.Complete))
                 {
                     string id=r.GroupId;
+                    // Only materialize terminal anchors used by a real panel.
+                    // Clearance already tests the exact original or cached solid.
+                    foreach(var v in actual.SelectMany(e=>new[]{e.A,e.B}).Distinct())
+                        if(Anchor(v) is { } terminal && terminal.Center.Distance(v)<=.03 &&
+                           terminalIds.Contains(terminal.Id) && releasedTerminals.Add(terminal.Id))
+                            plan.Sections.Add(terminal);
                     HashSet<V> occupied=[];
                     int count=0;
                     foreach(var e in actual)
@@ -146,7 +215,11 @@ internal sealed partial class Spatial
                     r.Groups.Add(new(id,"fence_ring","设备区外缘屏障",count,
                         ["outside_dense_leaf_or_cluster","supported_boundary",..(marked?new[]{"safety_anchor"}:[]),
                          ..(swinging?new[]{"swing_gap"}:[]),..(rhythm||anchored?new[]{"post_support"}:[]),
-                         ..(modules?new[]{"modular_perimeter"}:[])],actual[0].Mid));
+                         ..(modules?new[]{"modular_perimeter"}:[]),
+                         ..(perimeter.Complete||marked?new[]{"safety_perimeter"}:[]),
+                         ..(perimeter.Complete&&perimeter.Pattern?new[]{"dashed_perimeter"}:[]),
+                         ..(perimeter.Complete&&perimeter.Ticks?new[]{"perimeter_cadence"}:[]),
+                         ..(perimeter.Complete&&perimeter.Aisle?new[]{"corridor_perimeter"}:[])],actual[0].Mid));
                     void GateHeld(Seg gap,string reason)
                     {
                         // A virtual closure is not a panel. Preserve the legacy
@@ -172,7 +245,7 @@ internal sealed partial class Spatial
                         double half=Math.Max(35,Math.Max(Projection(p,u.Left),Projection(q,u.Left)));
                         if(Physical.Blocked(g.A,u,lo,hi,half))
                         {GateHeld(g,"GATE_OBSTRUCTION");continue;}
-                        string[] refs=[h.Edge.Id,h2.Edge.Id,..p.Id.Split('+'),..q.Id.Split('+'),..(hinge!=null?new[]{hinge.Id}:[])];
+                        string[] refs=[h.Edge.Id,h2.Edge.Id,..p.Id.Split('+'),..q.Id.Split('+'),..(hinge?.Sources??[])];
                         r.Openings.Add(new($"O{r.Openings.Count+1}",h.Id,"safety_gate",g.A+u*((hi+lo)/2),
                             net,refs.Distinct().ToArray(),Gross:g.Length,Axis:Unoriented(u),Peer:h2.Id,PostAnchors:[p.Center,q.Center]));
                     }
@@ -190,7 +263,18 @@ internal sealed partial class Spatial
             if(!room&&!enclosing)
             {
                 if(face.Area>=4e6 && face.Area*2/face.Ring.Sum(e=>e.Length)>550)
-                    r.Local("UNLABELED_CLOSED_FACE",actual[0].Mid);
+                {
+                    // A small unannotated cell in an established column grid
+                    // without apertures or physical width is weak linework.
+                    // Isolated anonymous buildings and safety conflicts stay red.
+                    if(r.Columns.Count>=4&&insideColumns==0&&face.Area<=25e6&&
+                        actual.Length==face.Ring.Length&&labels.Length==0&&
+                        actual.All(s=>s.Width==0&&s.Length<=8000)&&
+                        !postIx.Query(face.Bounds.Grow(120)).Any()&&
+                        !arcPoints[0].Query(face.Bounds.Grow(150)).Any())
+                        plan.Info("UNLABELED_CLOSED_FACE");
+                    else r.Local("UNLABELED_CLOSED_FACE",actual[0].Mid);
+                }
                 continue;
             }
             if(face.Area*2/face.Ring.Sum(e=>e.Length)<=550) continue;
@@ -218,18 +302,49 @@ internal sealed partial class Spatial
         return false;
     }
 
-    Sweep? Hinge(V p,V q,double radius)
+    sealed record HingeProof(string[] Sources);
+
+    HingeProof? Hinge(V p,V q,double radius,bool framed=false)
     {
         arcLookups=0;
         double gap=p.Distance(q);
+        if(gap<1)return null;
+        V axis=(q-p).Unit,mid=(p+q)*.5;
+        double tol=framed?2:30;
+        List<(Sweep arc,bool left,V tip,double rise)> leaves=[];
         foreach(var (a,b) in new[]{(p,q),(q,p)})
         foreach(var sweep in arcPoints[0].Query(Box.Of(a,a).Grow(radius)))
         {
             if(!ArcVisit()) return null;
-            if(Math.Abs(gap-sweep.Radius)<=30 && sweep.Center.Distance(a)<=radius &&
+            if(sweep.Center.Distance(a)>radius)continue;
+            V Delta(V point)=>point-sweep.Center;
+            double Along(V point)=>Math.Abs((point-a).Dot(axis));
+            if(Math.Abs(gap-sweep.Radius)<=tol &&
                 Math.Min(sweep.End1.Distance(b),sweep.End2.Distance(b))<=radius &&
-                Math.Abs((b-sweep.Center).Cross(q-p))<=radius*gap) return sweep;
+                (!framed || Along(sweep.Center)<=2 &&
+                    Math.Min(Math.Abs((sweep.End1-b).Dot(axis)),Math.Abs((sweep.End2-b).Dot(axis)))<=2))
+                return new([sweep.Id]);
+            if(gap<800 || Math.Abs(2*sweep.Radius-gap)>12 || Along(sweep.Center)>5 ||
+                Math.Abs((sweep.Center-a).Cross(axis))>Math.Min(radius,140))continue;
+            foreach(var (tip,free) in new[]{(sweep.End1,sweep.End2),(sweep.End2,sweep.End1)})
+            {
+                if(Math.Abs((tip-mid).Dot(axis))>5 || Math.Abs(Delta(tip).Cross(axis))>5 ||
+                    Math.Abs(Delta(free).Dot(axis))>5)continue;
+                double rise=Delta(free).Dot(axis.Left);
+                if(Math.Abs(Math.Abs(rise)-sweep.Radius)>5)continue;
+                if(leaves.Count>=64){plan.Info("DOUBLE_HINGE_CAP");return null;}
+                leaves.Add((sweep,a==p,tip,rise));
+            }
         }
-        return null;
+        HingeProof? pair=null;
+        foreach(var x in leaves.Where(l=>l.left))
+        foreach(var y in leaves.Where(l=>!l.left))
+        {
+            if(x.arc.Id==y.arc.Id||x.rise*y.rise<=0||x.tip.Distance(y.tip)>5||
+                Math.Abs(x.arc.Radius-y.arc.Radius)>5)continue;
+            if(pair!=null)return null; // two incompatible pairs at one aperture
+            pair=new([x.arc.Id,y.arc.Id]);
+        }
+        return pair;
     }
 }

@@ -115,6 +115,12 @@ internal sealed partial class Spatial
         }
         var incident=pairs.SelectMany(p=>new[]{(p.A.Id,p),(p.B.Id,p)}).ToLookup(t=>t.Id,t=>t.p);
         var uncertain=new HashSet<string>();
+        var rawRails=plan.Edges.Where(e=>e.Width==0&&e.Length>=.05).ToArray();
+        var rawRailIndex=new Index<int>(Enumerable.Range(0,rawRails.Length),i=>rawRails[i].Box);
+        var rawRailVeto=RawRailVetoes(pairs,rawRails,rawRailIndex,out var denseSources);
+        uncertain.UnionWith(denseSources);
+        var exterior=ExteriorRails(pairs,rawRailVeto);
+        var exteriorEvidence=new HashSet<string>(StringComparer.Ordinal);
 
         bool Conflicts(Strip p)
         {
@@ -130,16 +136,40 @@ internal sealed partial class Spatial
             }
             return false;
         }
+        // Preserve the established local conflict IDs and review semantics
+        // even when the raw-track precheck vetoes the same candidate earlier.
+        // The blocked raw-source set also contains helper rails and is not a
+        // substitute for the legacy per-pair diagnostic de-duplication.
+        var reportedAmbiguity=new HashSet<string>();
+        void ReportConflict(Strip p)
+        {
+            if(reportedAmbiguity.Add(p.A.Id))
+            {
+                plan.Info("MULTI_RAIL_WITNESS");
+                Hold(p.Axis.Mid,"AMBIGUOUS_MULTI_RAIL");
+            }
+            reportedAmbiguity.Add(p.B.Id);
+            uncertain.Add(p.A.Id);uncertain.Add(p.B.Id);
+        }
         foreach(var p in pairs)
         {
-            if(Conflicts(p))
+            if(rawRailVeto.Contains(p))
             {
-                if(uncertain.Add(p.A.Id))
-                {
-                    plan.Info("MULTI_RAIL_WITNESS");
-                    Hold(p.Axis.Mid,"AMBIGUOUS_MULTI_RAIL");
-                }
-                uncertain.Add(p.B.Id);
+                if(Conflicts(p))ReportConflict(p);
+                uncertain.Add(p.A.Id);uncertain.Add(p.B.Id);
+                plan.Info("RAW_RAIL_DENSITY_OR_BUDGET");
+                continue;
+            }
+            if(exterior.TryGetValue(p,out var bundle))
+            {
+                if(p!=bundle.Outside)continue;
+                foreach(string rail in bundle.Rails) structural.Add(rail);
+                exteriorEvidence.Add(p.Axis.Id);
+                plan.Info("MULTI_RAIL_EXTERIOR_RESOLVED");
+            }
+            else if(Conflicts(p))
+            {
+                ReportConflict(p);
                 continue;
             }
             structural.Add(p.A.Id); structural.Add(p.B.Id);
@@ -152,7 +182,8 @@ internal sealed partial class Spatial
             string id=r.GroupId;
             foreach(var w in members) r.Walls.Add(w with {Id=$"W{r.Walls.Count+1}",GroupId=id});
             r.Groups.Add(new(id,"wall_partition","有宽度的结构候选",members.Count,
-                [members[0].SourceKind,"measured_common_support","height_unconfirmed"],members[0].Edge.Mid));
+                [members[0].SourceKind,"measured_common_support","height_unconfirmed",
+                    ..(members.Any(w=>exteriorEvidence.Contains(w.Edge.Id))?new[]{"exterior_rail_continuity"}:[])],members[0].Edge.Mid));
         }
         HashSet<(V,V)> emitted=[];
         var measured=new Index<Result.Wall>(r.Walls,w=>w.Edge.Box.Grow(w.Edge.Width*.5+.1));

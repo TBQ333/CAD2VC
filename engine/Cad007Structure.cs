@@ -10,11 +10,24 @@ internal sealed partial class Spatial
         {
             if(outer.Shape is not ("rect" or "circle")||inner.Shape is not ("circle" or "rect")) return false;
             V d=inner.Center-outer.Center;
-            if(d.Length>.01) return false;
+            double distance=d.Length;
+            if(distance>Math.Min(50,Math.Min(inner.Width,inner.Depth)*.08)+.0001) return false;
+            if(distance>.01&&outer.Shape=="rect"&&inner.Shape=="rect")
+            {
+                var outerAxis=V.Polar(outer.Yaw*Math.PI/180);
+                var innerAxis=V.Polar(inner.Yaw*Math.PI/180);
+                if(Math.Min(Math.Abs(outerAxis.Cross(innerAxis)),Math.Abs(outerAxis.Dot(innerAxis)))>Math.Sin(Math.PI/180))return false;
+            }
             if(outer.Shape=="circle")
             {
-                double radius=inner.Shape=="circle"?inner.Width*.5:.5*Math.Sqrt(inner.Width*inner.Width+inner.Depth*inner.Depth);
-                return d.Length+radius<=outer.Width*.5+.0001;
+                double radius=outer.Width*.5+.0001;
+                if(inner.Shape=="circle")return distance+inner.Width*.5<=radius;
+                // An actual circumscribed box is not a circle. Check all
+                // four measured corners; a protruding one is a real conflict.
+                if(distance<=.01)
+                    return distance+.5*Math.Sqrt(inner.Width*inner.Width+inner.Depth*inner.Depth)<=radius;
+                return Assembly3dGeometry.BoxPoly(inner.Center,V.Polar(inner.Yaw*Math.PI/180),inner.Width,inner.Depth)
+                    .All(p=>p.Distance(outer.Center)<=radius);
             }
             V u=V.Polar(outer.Yaw*Math.PI/180);
             return Math.Abs(d.Dot(u))+Projection(inner,u)<=outer.Width*.5+.0001 &&
@@ -27,14 +40,15 @@ internal sealed partial class Spatial
         {
             if(taken[i])continue;
             var s=source[i]; HashSet<string>? provenance=null;
-            foreach(int j in index.Query(Box.Of(s.Center,s.Center).Grow(.01)))
+            foreach(int j in index.Query(Box.Of(s.Center,s.Center).Grow(50.0001)))
             {
                 if(i==j||taken[j]||!Contains(s,source[j])) continue;
                 provenance??=s.Id.Split('+').ToHashSet();
                 var refs=source[j].Id.Split('+');
                 if(provenance.Count+refs.Length>256) {Hold(s.Center,"COLUMN_PROVENANCE_LIMIT");break;}
                 provenance.UnionWith(refs);
-                taken[j]=true;plan.Info("COAXIAL_COLUMN_MERGED");
+                taken[j]=true;
+                plan.Info(s.Center.Distance(source[j].Center)<=.01?"COAXIAL_COLUMN_MERGED":"CONTAINED_OFFSET_COLUMN_MERGED");
             }
             if(provenance!=null)source[i]=s with {Id=string.Join("+",provenance.Order())};
         }

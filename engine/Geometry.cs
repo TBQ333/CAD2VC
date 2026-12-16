@@ -95,6 +95,9 @@ internal sealed record SolidRegion(string Id,V[] Polygon)
     public Box Bounds { get; } = Box.Around(Polygon);
 }
 internal sealed record Sweep(V Center,double Radius,V End1,V End2,string Id);
+// Measured material contacts for framed openings only. This internal proof
+// is not an alternative net-width or serialized blueprint authority.
+internal readonly record struct MeasuredFramedSpan(V HostEnd,V PeerEnd,V HostAxis);
 internal sealed record Label(V At,bool Room,bool Mark,bool Safety,bool Transport,string Id,
     string? Opening=null,double Sill=0,double? Height=null);
 
@@ -103,6 +106,7 @@ internal sealed partial class Plan
     public readonly List<Seg> Edges=[];
     public readonly List<Section> Sections=[];
     public readonly List<Sweep> Arcs=[];
+    public readonly Dictionary<string,MeasuredFramedSpan> MeasuredFramedOpenings=new(StringComparer.Ordinal);
     public readonly List<Label> Labels=[];
     public readonly List<Box> Devices=[];
     public readonly Dictionary<Box,V[]> DeviceFootprints=[];

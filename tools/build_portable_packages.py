@@ -1,5 +1,6 @@
 """Build all four signed-layout CAD2VC portable variants without network."""
 import argparse
+from fnmatch import fnmatchcase
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import sqlite3
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -215,10 +217,10 @@ def package_member_paths(payload):
 
 def out_dir(label,kind,profile="006"):
     must(bool(re.fullmatch(r"[A-Za-z0-9_-]{1,32}",label)),"invalid release label")
-    must(profile in ("006","007") and kind in ("stage","qa","backup"),"invalid release lane")
+    must(profile in ("006","007","008") and kind in ("stage","qa","backup"),"invalid release lane")
     output=checked_local(ROOT/"benchmarks"/"out",True)
-    if profile=="007" and kind=="backup":
-        return output/"cad2vc-007-backup"
+    if profile in ("007","008") and kind=="backup":
+        return output/f"cad2vc-{profile}-backup"
     return output/(f"cad2vc-{profile}-{kind}-{label}")
 
 
@@ -278,21 +280,30 @@ W5_ENGINE="01ccf386620ede4d66dbb507a644abd3a081988b4dec0c3abd74c7a811e7086e"
 
 
 def expected_counts(engine_sha,profile="006"):
-    if profile=="007":
-        must(engine_sha!=W5_ENGINE,"Wave 5 engine cannot validate CAD2VC-007")
-        return {"engineSelftestCount":68,"topologySelftestCount":21,"cad007SelftestCount":20}
+    if profile in ("007","008"):
+        must(engine_sha!=W5_ENGINE,"Wave 5 engine cannot validate CAD2VC-"+profile)
+        gate={"engineSelftestCount":68,"topologySelftestCount":21,"cad007SelftestCount":20}
+        if profile=="008":
+            gate["cad008SelftestCount"]=52
+        return gate
     must(profile=="006","invalid release profile")
     return {"engineSelftestCount":63,"topologySelftestCount":0} if engine_sha==W5_ENGINE else {
         "engineSelftestCount":68,"topologySelftestCount":21}
 
 
+COHORT_GLOBS={"engine":("*.cs","*.csproj"),"vc_plugin":("*.py","*.svg"),"tools":("*.py",),
+              "tools/portable":("*.ps1","*.txt","*.md"),"schemas":("blueprint.v1.schema.json",),
+              "benchmarks":("*.py",)}
+
+
+def _source_files():
+    return {p.relative_to(ROOT).as_posix():checked_local(p)
+            for folder,patterns in COHORT_GLOBS.items()
+            for pattern in patterns for p in checked_local(ROOT/folder,True).glob(pattern)}
+
+
 def source_cohort():
-    groups={"engine":("*.cs","*.csproj"),"vc_plugin":("*.py","*.svg"),"tools":("*.py",),
-            "tools/portable":("*.ps1","*.txt","*.md"),"schemas":("blueprint.v1.schema.json",),
-            "benchmarks":("*.py",)}
-    return sha(jbytes({p.relative_to(ROOT).as_posix():file_sha(checked_local(p))
-                        for folder,globs in groups.items()
-                        for pattern in globs for p in checked_local(ROOT/folder,True).glob(pattern)}))
+    return sha(jbytes({name:file_sha(path) for name,path in _source_files().items()}))
 
 
 def stage_cohort(stage,engine_sha,profile="006"):
@@ -393,6 +404,118 @@ def verify_exercise(qa,report_sha,static,engine_sha,cohort,profile="006"):
     must(not pending,"missing runtime results")
 
 
+def _verify_git_cohort(commit,tree):
+    must(re.fullmatch(r"[a-f0-9]{40}",commit) is not None and
+         re.fullmatch(r"[a-f0-9]{40}",tree) is not None,"invalid tested Git object identity")
+    git=["git","-c",f"safe.directory={ROOT.as_posix()}","-C",str(ROOT),"--no-optional-locks"]
+    def run(*args):
+        process=subprocess.run(git+list(args),capture_output=True,timeout=20,check=False)
+        must(process.returncode==0,"tested Git cohort could not be proven")
+        return process.stdout
+    must(run("cat-file","-t",commit).strip()==b"commit","tested Git identity is not a commit")
+    must(run("rev-parse","--verify",commit+"^{tree}").strip()==tree.encode(),"tested tree mismatch")
+    source=set(_source_files())
+    tracked=set()
+    for item in run("ls-tree","-r","-z",commit,"--",*COHORT_GLOBS).decode("utf-8").split("\0"):
+        if not item:
+            continue
+        description,relative=item.split("\t",1)
+        path=PurePosixPath(relative)
+        if any(fnmatchcase(path.name,pattern) for pattern in COHORT_GLOBS.get(path.parent.as_posix(),())):
+            must(description.startswith(("100644 blob ","100755 blob ")),"nonregular tested source")
+            tracked.add(relative)
+    must(tracked==source,"tested Git files differ from packaged cohort")
+    run("diff","--quiet","--no-ext-diff","--no-textconv",commit,"--",*sorted(source))
+
+
+def verify_native(qa,args,static,engine_sha,cohort):
+    # The independent reviewer supplies these pins. Neither a file adjacent
+    # to the candidate nor a successful headless report is native evidence.
+    tested_commit=args.tested_commit.lower()
+    tested_tree=args.tested_tree.lower()
+    must(all(re.fullmatch(r"[a-f0-9]{40}",item) for item in (tested_commit,tested_tree)),
+         "invalid tested Git object identity")
+    expected_real=sha_value(args.real_input_sha)
+    expected_synthetic=sha_value(args.synthetic_input_sha)
+    must(expected_real!=expected_synthetic,"native input pins must be distinct")
+    receipt=checked_local(qa/"native-receipt.json")
+    must(0<receipt.stat().st_size<=32768,"native receipt size")
+    raw=receipt.read_bytes()
+    must(0<len(raw)<=32768 and sha(raw)==sha_value(args.native_report_sha),"native receipt digest")
+    result=read_json(raw,"NATIVE_008")
+    full=next(row for row in static["packages"] if (row["vcVersion"],row["edition"])==("5.2","Full"))
+    expected={"schema":"cad2vc-native-receipt.v1","releaseProfile":"008","result":"PASS",
+              "engineSha256":engine_sha,"sourceCohortSha256":cohort,"manifestSha256":static["manifestSha256"],
+              "vc52FullSha256":full["sha256"],"testedCommit":tested_commit,"testedTree":tested_tree,
+              "nativeInstalled":True,"independentReview":True}
+    for key,value in expected.items():
+        must(type(result.get(key)) is type(value) and result[key]==value,"native receipt candidate or review mismatch")
+    must(set(result)==set(expected)|{"nativeVersion","cases"} and isinstance(result["nativeVersion"],str) and
+         re.fullmatch(r"5\.2(?:\.[0-9]+){0,4}",result["nativeVersion"]) is not None,"not a VC 5.2 native receipt")
+    cases=result["cases"]
+    must(type(cases) is dict and set(cases)=={"synthetic","authorizedReal"},"incomplete native case set")
+    def whole(n):
+        return type(n) is int and 0<=n<2**63
+    summary_paths={"synthetic":"native-synthetic-summary.json","authorizedReal":"native-authorized-real-summary.json"}
+    must(all(type(case) is dict and "localEvidenceSha256" in case for case in cases.values()),"missing native case evidence")
+    must(len({sha_value(case["localEvidenceSha256"]) for case in cases.values()})==2,
+         "native cases reused the same summary")
+    for name,case in cases.items():
+        must(type(case) is dict and set(case)=={"inputSha256","outcome","geometryVerified",
+             "placed","timingsMs","assetIndex","clear","physical","equipmentOutcome","localEvidenceSha256"} and
+             case["outcome"]=="PASS" and case["geometryVerified"] is True,"native case did not pass geometry")
+        source=sha_value(case["inputSha256"])
+        must(source==(expected_real if name=="authorizedReal" else expected_synthetic),"wrong native input")
+        summary_hash=sha_value(case["localEvidenceSha256"])
+        summary_path=checked_local(qa/summary_paths[name])
+        must(0<summary_path.stat().st_size<=32768,"native summary size")
+        summary_raw=summary_path.read_bytes()
+        must(0<len(summary_raw)<=32768 and sha(summary_raw)==summary_hash,"native summary digest")
+        actual=read_json(summary_raw,"NATIVE_008_CASE")
+        bound={**expected,"schema":"cad2vc-native-case-summary.v1","caseId":name,
+               "nativeVersion":result["nativeVersion"],
+               "case":{k:v for k,v in case.items() if k!="localEvidenceSha256"}}
+        # Canonical bytes distinguish booleans from integers and condition
+        # both the stage identity and the exact embedded native outcomes.
+        must(jbytes(actual)==jbytes(bound),"native summary candidate or case mismatch")
+        placed=case["placed"]
+        must(type(placed) is dict and set(placed)=={"walls","columns","fences","openings","equipment"} and
+             all(whole(v) for v in placed.values()) and all(placed[k]>0 for k in ("walls","columns","fences")),
+             "native placement did not prove walls, columns and fences")
+        must(case["equipmentOutcome"]==("VERIFIED" if placed["equipment"] else "ABSTAINED_NO_CERTIFIED_ASSET"),
+             "native equipment result was not explicit")
+        timings=case["timingsMs"]
+        must(type(timings) is dict and set(timings)=={"analysis","index","placement","total"} and
+             all(whole(n) for n in timings.values()) and 0<timings["analysis"]<=timings["total"] and
+             0<timings["placement"]<=timings["total"] and
+             timings["analysis"]+timings["index"]+timings["placement"]<=timings["total"],
+             "missing or inconsistent native runtime timing")
+        index=case["assetIndex"]
+        must(type(index) is dict and set(index)=={"requested","opened"} and all(whole(v) for v in index.values()) and
+             index["opened"]<=index["requested"] and (index["requested"]>0 or timings["index"]==0) and
+             (not placed["equipment"] or index["opened"]>0),"unproven native asset index evidence")
+        physical=case["physical"]
+        must(type(physical) is dict and set(physical)=={"rightHanded","checkedInNativeWorld","collisionPairs",
+             "openingIntrusions","unverifiedPlacements","unexpectedPlacements"} and
+             physical["rightHanded"] is True and physical["checkedInNativeWorld"] is True and
+             all(whole(physical[k]) and physical[k]==0 for k in
+                 ("collisionPairs","openingIntrusions","unverifiedPlacements","unexpectedPlacements")),
+             "native geometry, clearance or placement safety not proven")
+        clear=case["clear"]
+        must(type(clear) is dict and set(clear)=={"managedBefore","managedAfter","managedRemoved",
+             "originalsBeforeSha256","originalsAfterSha256","originalMarkerUnchanged","originalMarkerIndependent",
+             "originalMarkerBeforeSha256","originalMarkerAfterSha256","rollbackRequired"} and
+             all(whole(clear[k]) for k in ("managedBefore","managedAfter","managedRemoved")) and
+             clear["managedBefore"]>=sum(placed[k] for k in ("walls","columns","fences","equipment")) and
+             clear["managedRemoved"]==clear["managedBefore"] and clear["managedAfter"]==0 and
+             clear["originalMarkerUnchanged"] is True and clear["originalMarkerIndependent"] is True and
+             clear["rollbackRequired"] is False and
+             sha_value(clear["originalMarkerBeforeSha256"])==sha_value(clear["originalMarkerAfterSha256"]) and
+             sha_value(clear["originalsBeforeSha256"])==sha_value(clear["originalsAfterSha256"]),
+             "native clear did not prove managed removal and original preservation")
+    _verify_git_cohort(tested_commit,tested_tree)
+
+
 def promote(args):
     # Windows rename never overwrites an existing destination. Each directory
     # rename is atomic; dist may be briefly absent, but never a mixed release.
@@ -408,6 +531,10 @@ def promote(args):
     cohort=stage_cohort(stage,engine_sha,profile)
     static=audit_dist(stage,engine_sha,DB_SHA)
     verify_exercise(qa,args.report_sha,static,engine_sha,cohort,profile)
+    if profile=="008":
+        must(all(getattr(args,k,None) for k in ("native_report_sha","tested_commit","tested_tree","real_input_sha","synthetic_input_sha")),
+             "missing 008 native promotion pins")
+        verify_native(qa,args,static,engine_sha,cohort)
     verify_sources(stage)
     verified_set(dist,args.previous_sha)
     rows=verified_set(stage,args.manifest_sha)
@@ -489,7 +616,7 @@ def build(args):
         if cohort is not None:
             must(source_cohort()==cohort,"source cohort changed during staging")
             top.update(engineSha256=digest,sourceCohortSha256=cohort)
-            if profile=="007":
+            if profile!="006":
                 top["releaseProfile"]=profile
         (work/aggregate).write_bytes(jbytes(top))
         paths=[row["name"] for row in package_rows]+[aggregate]
@@ -523,7 +650,7 @@ def main():
     mode=p.add_mutually_exclusive_group()
     mode.add_argument("--stage",metavar="LABEL",help="fresh benchmarks/out/cad2vc-PROFILE-stage-LABEL")
     mode.add_argument("--promote",metavar="LABEL",help="require w5_eval --run cad2vc-PROFILE-qa-LABEL; retain previous set")
-    p.add_argument("--release-profile",choices=("006","007"),default="006")
+    p.add_argument("--release-profile",choices=("006","007","008"),default="006")
     p.add_argument("--engine-exe",type=Path)
     p.add_argument("--topview-db",type=Path)
     p.add_argument("--runtime-notice-dir",type=Path)
@@ -531,9 +658,20 @@ def main():
     p.add_argument("--previous-sha",help="current dist aggregate SHA256")
     p.add_argument("--manifest-sha",help="staged aggregate SHA256")
     p.add_argument("--report-sha",help="w5_eval report SHA256")
+    p.add_argument("--native-report-sha",help="reviewed 008 native receipt SHA256")
+    p.add_argument("--tested-commit",help="reviewed 008 candidate Git commit")
+    p.add_argument("--tested-tree",help="reviewed 008 candidate Git tree")
+    p.add_argument("--real-input-sha",help="independently verified 008 authorized input SHA256")
+    p.add_argument("--synthetic-input-sha",help="independently verified 008 synthetic input SHA256")
     args=p.parse_args()
-    if args.release_profile=="007" and args.stage is None and args.promote is None:
-        p.error("CAD2VC-007 requires staged build and verified promotion")
+    native_pins=(args.native_report_sha,args.tested_commit,args.tested_tree,args.real_input_sha,args.synthetic_input_sha)
+    if args.release_profile=="008" and args.promote is not None:
+        if not all(native_pins):
+            p.error("008 promotion requires exact native receipt, Git commit/tree and both input pins")
+    elif any(pin is not None for pin in native_pins):
+        p.error("native pins are reserved for CAD2VC-008 promotion")
+    if args.release_profile!="006" and args.stage is None and args.promote is None:
+        p.error("this release profile requires staged build and verified promotion")
     inputs=(args.engine_exe,args.topview_db,args.runtime_notice_dir)
     proofs=(args.previous_sha,args.manifest_sha,args.report_sha)
     if args.promote is not None:
@@ -545,7 +683,8 @@ def main():
         rows=promote(args) if args.promote is not None else build(args)
         for row in rows:
             print(row["name"],row["bytes"],row["sha256"])
-    except (ValueError,TypeError,KeyError,struct.error,OSError,sqlite3.Error,zipfile.BadZipFile) as err:
+    except (ValueError,TypeError,KeyError,struct.error,OSError,sqlite3.Error,zipfile.BadZipFile,
+            subprocess.SubprocessError,StopIteration) as err:
         # Only our static validation errors may be shown; external failures
         # can embed the user's path in exception formatting.
         print(type(err).__name__+(": "+str(err) if type(err) is ValueError else ""),file=sys.stderr)

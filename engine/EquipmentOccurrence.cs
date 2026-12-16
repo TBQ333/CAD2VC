@@ -6,6 +6,12 @@ namespace Cad2Vc;
 internal sealed record EquipmentOccurrence(string Path, ulong Definition, string Name,
     V Center, V Size, double Angle, bool Mirrored, Seg[] Profile, bool Exact)
 {
+    // The decoder's signed basis mirrors its local Y axis for negative
+    // determinantal INSERTs. Keep the measured center and local X heading
+    // but project into the right-handed basis used by a proper VC pose.
+    internal Seg[] UprightProfile()=>!Mirrored?Profile:
+        Profile.Select(s=>new Seg(new(s.A.X,-s.A.Y),new(s.B.X,-s.B.Y),s.Id,s.Width)).ToArray();
+
     public static EquipmentOccurrence? Create(string path, ulong blockHandle, string? blockName,
         V origin,V x,V y,List<Seg> edges,List<Section> sections,bool hasOtherGeometry,List<Sweep>? arcs=null)
     {

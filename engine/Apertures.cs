@@ -27,6 +27,7 @@ internal sealed partial class Spatial
             int work=0;
             Result.Wall? next=null;
             double gross=5001;
+            V measuredPeer=default;
             foreach(var other in walls.Query(Box.Of(a,a+u*5000).Grow(30)))
             {
                 if(++work>65536) {Hold(a,"GAP_BUDGET");break;}
@@ -36,7 +37,7 @@ internal sealed partial class Spatial
                     var d=b-a;
                     double t=d.Dot(u);
                     if(t<100||Math.Abs(d.Cross(u))>2||t>=gross) continue;
-                    gross=t; next=other;
+                    gross=t; next=other; measuredPeer=b;
                 }
             }
             if(work>65536||next==null||gross>5000||used.Contains((next.Id,w.Id))) continue;
@@ -46,12 +47,43 @@ internal sealed partial class Spatial
             var normal=u.Left;
             double half=Math.Max(w.Edge.Width,next.Edge.Width)/2;
             var arc=Hinge(a,b2,half+10);
+            double left=0,right=gross;
+            string[] frameSources=[];
+            // A radius shortfall is not a frame. Require two measured transverse
+            // returns spanning the paired wall skins, one at each actual jamb.
+            if(arc==null&&gross>=840&&plan.Arcs.Count!=0&&(ArcNear(a)||ArcNear(b2)))
+            {
+                List<(double t,string id)> leftFrames=[],rightFrames=[];
+                foreach(var s in lines.Query(Box.Of(a,b2).Grow(half+20)))
+                {
+                    if(++work>65536){Hold(a,"GAP_BUDGET");break;}
+                    if(s.Width!=0 || Math.Abs(s.U.Dot(u))>1e-5)continue;
+                    double t=(s.Mid-a).Dot(u);
+                    if(t<-.01||t>gross+.01)continue;
+                    double y0=(s.A-a).Dot(normal),y1=(s.B-a).Dot(normal);
+                    double depth=(t<gross*.5?w:next).Edge.Width*.5;
+                    if(Math.Abs(Math.Min(y0,y1)+depth)>2||Math.Abs(Math.Max(y0,y1)-depth)>2)continue;
+                    if(t is >=19.99 and <=120.01)leftFrames.Add((t,s.Id));
+                    if(gross-t is >=19.99 and <=120.01)rightFrames.Add((t,s.Id));
+                }
+                if(work>65536)continue;
+                if(leftFrames.Count==1&&rightFrames.Count==1&&leftFrames[0].id!=rightFrames[0].id)
+                {
+                    double lo=leftFrames[0].t,hi=rightFrames[0].t;
+                    if(hi-lo>=800&&gross-(hi-lo) is >=39.99 and <=240.01 &&
+                        Hinge(a+u*lo,a+u*hi,half+10,true) is { } fitted)
+                    {
+                        arc=fitted;left=lo;right=hi;mid=a+u*((lo+hi)*.5);
+                        frameSources=[leftFrames[0].id,rightFrames[0].id];
+                    }
+                }
+            }
             var labels=words.Query(Box.Of(mid,mid).Grow(120)).Where(t=>t.Opening!=null&&t.At.Distance(mid)<=120).Take(3).ToArray();
             if(arc==null&&labels.Length==0) continue;
             if(labels.Length>1||(arc!=null&&labels.Length>0)) {r.Local("OPENING_MARK_CONFLICT",mid);continue;}
             var mark=labels.Length==1?labels[0]:null;
             string kind=arc!=null?"swing_door":mark!.Opening!;
-            if(gross<MinOpening(kind)-.000001) {r.Local("OPENING_TOO_NARROW",mid);continue;}
+            if(right-left<MinOpening(kind)-.000001) {r.Local("OPENING_TOO_NARROW",mid);continue;}
 
             var jambA=new List<Seg>();var jambB=new List<Seg>();var glazing=new List<Seg>();
             foreach(var s in lines.Query(Box.Of(a,b2).Grow(half+20)))
@@ -77,7 +109,7 @@ internal sealed partial class Spatial
             bool glass=kind=="window"&&mark!.Sill>0&&glazing.Count==2&&
                 Math.Abs((glazing[0].Mid-glazing[1].Mid).Dot(normal))>=5&&
                 Math.Abs((glazing[0].Mid+glazing[1].Mid-mid*2).Dot(normal))<=.1;
-            if(Physical.Blocked(a,u,0,gross,half,glass?glazing.Select(x=>x.Id).ToHashSet():null))
+            if(Physical.Blocked(a,u,left,right,half,glass?glazing.Select(x=>x.Id).ToHashSet():null))
             {r.Local("APERTURE_OBSTRUCTION",mid);continue;}
             if(mark!=null&&(jambA.Count==0||jambB.Count==0)) {r.Local("MISSING_JAMBS",mid);continue;}
             if(kind=="window"&&!glass) {r.Local("MISSING_WINDOW_SECTION",mid);continue;}
@@ -85,8 +117,17 @@ internal sealed partial class Spatial
             // boundaries independently of the guessed 3D height.
             string[] refs=[..w.Sources,..next.Sources,
                 ..jambA.Select(x=>x.Id),..jambB.Select(x=>x.Id),..glazing.Select(x=>x.Id),
-                arc?.Id??mark!.Id];
-            r.Openings.Add(new($"O{r.Openings.Count+1}",w.Id,kind,mid,gross,refs.Distinct().ToArray(),
+                ..frameSources,..(arc?.Sources??new[]{mark!.Id})];
+            string id=$"O{r.Openings.Count+1}";
+            if(frameSources.Length!=0)
+            {
+                plan.Info("MEASURED_DOOR_FRAME");
+                // 3D lintel must span the actual two wall endpoints; width
+                // and midpoint below continue to describe only clear space.
+                plan.MeasuredFramedOpenings[id]=new(a,measuredPeer,u);
+            }
+            if(arc?.Sources.Length==2)plan.Info("DOUBLE_SWING_PAIR");
+            r.Openings.Add(new(id,w.Id,kind,mid,right-left,refs.Distinct().ToArray(),
                 Gross:gross,Sill:mark?.Sill??0,Height:mark?.Height,Axis:Unoriented(u),Peer:next.Id));
         }
     }

@@ -4,6 +4,12 @@ internal static class EquipmentRecognition
 {
     sealed record Decision(TopviewRow? Row,string Category,string Reason,
         int Quarter=0,double Score=0,double Margin=0);
+    // The 2D catalog cannot certify how the unobserved physical 3D model
+    // behaves under reflection. Only an independently trusted authority
+    // can approve these exact models (and poses). The normal packaged
+    // path intentionally supplies no such authority.
+    internal delegate bool VerifiedMirrorEvidence(TopviewRow definitionModel,int definitionQuarter,
+        TopviewRow physicalModel,int physicalQuarter);
     static Decision No(string why)=>new(null,"unknown",why);
 
     public static void Run(Result r,string? database,bool sourceClean)
@@ -12,11 +18,13 @@ internal static class EquipmentRecognition
         Recognize(r,TopviewCatalog.Read(database),sourceClean);
     }
 
-    static void Recognize(Result r,TopviewCatalog catalog,bool sourceClean)
+    internal static void Recognize(Result r,TopviewCatalog catalog,bool sourceClean,
+        VerifiedMirrorEvidence? trustedMirrorEvidence=null)
     {
         var obstructions=new Index<SolidRegion>(r.Source.Obstructions,s=>s.Bounds);
         bool clean=sourceClean && !r.Source.HasFatalLoss && !r.Issues.Any(i=>i.Severity=="RED" && i.GroupId==null);
-        int index=0;
+        int index=0,mirrorAnalyses=0;
+        long mirrorWork=80_000_000;
         foreach(var group in r.Source.DeviceOccurrences.GroupBy(o=>o.Definition))
         {
             if(group.Count()<2 || group.Key==0) continue;
@@ -26,13 +34,24 @@ internal static class EquipmentRecognition
             // A block definition is shared but occurrences can be scaled,
             // mirrored or deformed by different parents. Cache only like poses.
             Dictionary<(double,double),Decision> shared=[];
+            Dictionary<(Seg[] Profile,V Size,string Name),Decision> reflected=[];
             foreach(var o in group)
             {
                 Decision match;
                 if(!clean) match=No("INCOMPLETE_SOURCE");
-                else if(o.Mirrored) match=No("REFLECTION_UNSUPPORTED");
                 else if(!o.Exact) match=No("INCOMPLETE_SHAPE");
                 else if(catalog.State!="INDEXED") match=No(catalog.State);
+                else if(o.Mirrored)
+                {
+                    // Translation-only leaf replay shares this exact array;
+                    // another signed pose is never cached by dimensions.
+                    var key=(o.Profile,o.Size,o.Name);
+                    if(!reflected.TryGetValue(key,out var prior))
+                        reflected[key]=match=++mirrorAnalyses>256||mirrorWork<1
+                            ?No("MIRROR_COMPARISON_LIMIT")
+                            :MatchMirrored(o,catalog,trustedMirrorEvidence,ref mirrorWork);
+                    else match=prior;
+                }
                 else
                 {
                     var key=(Math.Round(o.Size.X,5),Math.Round(o.Size.Y,5));
@@ -42,11 +61,15 @@ internal static class EquipmentRecognition
                 if(match.Row==null) unsure.TryAdd(match.Reason,o.Center);
                 else good.Add((o,match));
             }
-            // One family may not silently switch catalog IDs from clone to clone.
-            if(good.Select(v=>v.Match.Row!.Key).Distinct().Skip(1).Any())
+            // One hand of a family may not silently switch catalog IDs.
+            // A certified physical counterpart can be independently held
+            // or committed without poisoning the ordinary same-hand batch.
+            foreach(bool mirrored in new[]{false,true})
+            if(good.Where(v=>v.Shape.Mirrored==mirrored).Select(v=>v.Match.Row!.Key).Distinct().Skip(1).Any())
             {
-                unsure["INCONSISTENT_VARIANTS"]=group.First().Center;
-                good.Clear();
+                unsure[mirrored?"MIRROR_INCONSISTENT_VARIANTS":"INCONSISTENT_VARIANTS"]=
+                    good.First(v=>v.Shape.Mirrored==mirrored).Shape.Center;
+                good.RemoveAll(v=>v.Shape.Mirrored==mirrored);
             }
             // Shape matching is shared, but clearance belongs to each INSERT's
             // final signed footprint. Never cache a world-space verdict by family.
@@ -57,18 +80,24 @@ internal static class EquipmentRecognition
                 unsure.TryAdd("UNRESOLVED_OBSTRUCTION",o.Center);
                 return true;
             });
-            if(good.Count>0)
+            foreach(var hand in good.GroupBy(v=>v.Shape.Mirrored))
             {
                 string id=r.GroupId;
-                r.Groups.Add(new(id,"equipment_family",family,good.Count,
-                    ["repeat_leaf","physical_scale","directed_profile","catalog_margin"],good[0].Shape.Center,"VERIFIED"));
-                foreach(var (shape,match) in good)
+                string variant=hand.Key?family+"M":family;
+                string[] proof=hand.Key
+                    ?["repeat_leaf","physical_scale","directed_profile","catalog_margin","verified_physical_reflection"]
+                    :["repeat_leaf","physical_scale","directed_profile","catalog_margin"];
+                r.Groups.Add(new(id,"equipment_family",variant,hand.Count(),
+                    proof,hand.First().Shape.Center,"VERIFIED"));
+                foreach(var (shape,match) in hand)
                 {
                     var row=match.Row!;
                     V size=TurnSize(shape.Size,match.Quarter);
+                    // This is an ordinary upright catalog asset and proper
+                    // rotation. A negative-scale native matrix is forbidden.
                     r.Equipment.Add(new($"E{r.Equipment.Count+1}",id,"VERIFIED",match.Category,
                         shape.Center,Facing(shape,match),size.X,size.Y,row.Height,
-                        0,row.Key,family,false,shape.Path,match.Score,match.Margin,"DIRECTED_CONTOUR",
+                        0,row.Key,variant,false,shape.Path,match.Score,match.Margin,match.Reason,
                         [row.Mid.X*size.X/row.Size.X,row.Mid.Y*size.Y/row.Size.Y,row.Bottom]));
                 }
             }
@@ -148,7 +177,37 @@ internal static class EquipmentRecognition
 
     static Decision Match(EquipmentOccurrence o,TopviewCatalog catalog)
     {
-        var query=o.Profile;
+        long budget=20_000_000;
+        return Match(o,o.Profile,catalog,ref budget);
+    }
+
+    static Decision MatchMirrored(EquipmentOccurrence o,TopviewCatalog catalog,
+        VerifiedMirrorEvidence? trustedEvidence,ref long remaining)
+    {
+        if(o.Profile.Length<8) return No("MIRROR_LOW_INFORMATION");
+        if(o.Profile.Length>32768) return No("MIRROR_PROFILE_LIMIT");
+        long budget=Math.Min(20_000_000,remaining),initial=budget;
+        try
+        {
+            var physical=Match(o,o.UprightProfile(),catalog,ref budget,countCatalogScan:true);
+            if(physical.Row==null) return No("MIRROR_PHYSICAL_"+physical.Reason);
+            var definition=Match(o,o.Profile,catalog,ref budget,countCatalogScan:true);
+            if(definition.Row==null) return No("MIRROR_DEFINITION_"+definition.Reason);
+            if(physical.Category!=definition.Category) return No("MIRROR_CATEGORY_CONFLICT");
+            bool same=physical.Row.Key==definition.Row.Key;
+            // Unique proper-pose matches on each hand are necessary, not
+            // sufficient: an identical overhead outline may conceal a
+            // different drive side, control panel, or interlocked door.
+            if(trustedEvidence?.Invoke(definition.Row,definition.Quarter,physical.Row,physical.Quarter)!=true)
+                return No(same?"MIRROR_SYMMETRY_3D_UNPROVEN":"MIRROR_COUNTERPART_3D_UNPROVEN");
+            return physical with {Reason="VERIFIED_PHYSICAL_REFLECTION"};
+        }
+        finally {remaining-=initial-Math.Max(0,budget);}
+    }
+
+    static Decision Match(EquipmentOccurrence o,Seg[] query,TopviewCatalog catalog,ref long budget,
+        bool countCatalogScan=false)
+    {
         if(query.Length<8) return No("LOW_INFORMATION");
         if(query.Length>32768) return No("PROFILE_LIMIT");
         // A repeated drilled part can contain thousands of true edges.
@@ -159,9 +218,9 @@ internal static class EquipmentRecognition
         TopviewRow? winner=null;
         int turn=0;
         bool withinEnvelope=false;
-        long budget=20_000_000;
         foreach(var row in catalog.Rows)
         {
+            if(countCatalogScan&&--budget<0) return No("COMPARISON_LIMIT");
             if(Math.Min(row.Size.X,row.Size.Y)<=0) continue;
             Seg[]? basis=null;
             for(int q=0;q<4;q++)
@@ -350,7 +409,7 @@ internal static class EquipmentRecognition
         source.Obstructions.Add(new("unknown",Hull.Corners(new(new(8980,0),new(9020,60)))));
         var r=new Result(source);Recognize(r,catalog,true);
         return r.Equipment.Count==1&&r.Equipment[0].SourceId=="profile"&&
-               r.Issues.Any(i=>i.Detail=="EQUIPMENT_UNRESOLVED:REFLECTION_UNSUPPORTED")&&
+               r.Issues.Any(i=>i.Detail?.StartsWith("EQUIPMENT_UNRESOLVED:MIRROR_",StringComparison.Ordinal)==true)&&
                r.Issues.Any(i=>i.Detail=="EQUIPMENT_UNRESOLVED:UNRESOLVED_OBSTRUCTION");
     }
 

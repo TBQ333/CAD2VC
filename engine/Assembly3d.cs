@@ -53,6 +53,7 @@ internal sealed partial class Assembly3d(Result r)
         // promote that limited analysis into a complete-source receipt.
         if(r.Source.HasFatalLoss) Miss("INCOMPLETE_SOURCE");
         CertifyPreviews();
+        ReleasePeriodicColumnOwners();
         bool Committed(Body a,Body b)=>a.Status=="VERIFIED"&&b.Status=="VERIFIED";
         int committed=clashes.Count(c=>Committed(c.Left,c.Right))+intrusions.Count(c=>Committed(c.Hole,c.Solid));
         return new {

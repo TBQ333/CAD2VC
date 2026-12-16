@@ -16,7 +16,8 @@ internal sealed partial class Spatial
             if(g.Status==Result.Red||g.MemberCount==0) continue;
             if(g.Kind is "column_grid" ||
                 g.Kind=="wall_partition" && !g.Evidence.Contains("assumed_width_and_height") ||
-                g.Kind=="fence_ring"&&(g.Evidence.Contains("post_support")||g.Evidence.Contains("swing_gap")))
+                g.Kind=="fence_ring"&&(g.Evidence.Contains("post_support")||g.Evidence.Contains("swing_gap")||
+                    g.Evidence.Contains("safety_perimeter")&&(g.Evidence.Contains("dashed_perimeter")||g.Evidence.Contains("safety_anchor"))))
                 supported.Add(g.Id);
         }
         foreach(var w in r.Walls)

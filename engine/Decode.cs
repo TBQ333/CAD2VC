@@ -65,7 +65,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
     static bool Flat(XYZ n) => Math.Abs(n.X)<Eps && Math.Abs(n.Y)<Eps && Math.Abs(Math.Abs(n.Z)-1)<Eps;
     static Frame Ocs(Frame w,XYZ n) => n.Z<0 ? new(w.Origin,w.X*(-1),w.Y) : w;
 
-    void Visit(IEnumerable<Entity> entities, Frame w, string path, int depth,ulong blockHandle=0,string? blockName=null)
+    void Visit(IEnumerable<Entity> entities, Frame w, string path, int depth,ulong blockHandle=0,string? blockName=null,bool blockPattern=false,bool? layerZeroPattern=null)
     {
         if(depth>24) { data.Miss("DEPTH_LIMIT"); return; }
         int ordinal=0, begin=data.Edges.Count, start=data.Sections.Count;
@@ -82,6 +82,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
             string id=path+"/"+entity.Handle.ToString("X")+":"+ordinal++;
             if(Hidden(entity))
             { data.Miss("HIDDEN"); continue; }
+            int firstEdge=data.Edges.Count;
             switch(entity)
             {
                 case Insert i:
@@ -94,7 +95,8 @@ internal sealed partial class Decode(bool captureEquipment=false)
                     if(!active.Add(i.Block!.Handle)) { data.Miss("BLOCK_CYCLE"); continue; }
                     var child=Ocs(w,i.Normal).Child(i);
                     if(depth>=24||!Replay(i.Block.Handle,child,id,depth+1))
-                        Visit(i.Block.Entities,child,id,depth+1,i.Block.Handle,i.Block.Name);
+                        Visit(i.Block.Entities,child,id,depth+1,i.Block.Handle,i.Block.Name,
+                            Pattern(i,blockPattern,layerZeroPattern),LayerPattern(i,layerZeroPattern));
                     active.Remove(i.Block.Handle);
                     if(depth==0&&budget<0)
                         HoldInsert(i,w,1,id,truncated:true);
@@ -153,6 +155,9 @@ internal sealed partial class Decode(bool captureEquipment=false)
                     break;
                 default: data.Miss("UNSUPPORTED_ENTITY_OR_PLANE"); break;
             }
+            if(entity is not Insert && data.Edges.Count>firstEdge && Pattern(entity,blockPattern,layerZeroPattern))
+                for(int k=firstEdge;k<data.Edges.Count;k++)
+                    if(data.Edges[k].Length>=300) data.Dashed.Add(data.Edges[k].Id);
         }
 
         if(depth>0 && budget<0)
@@ -219,7 +224,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
         // Remove ownership only for role recognition; their material can
         // still obstruct a physical aperture after a machine is peeled.
         if(prior!=null && data.Obstructions.Count==obstructionStart && templates.Count<50000)
-            SaveTemplate(blockHandle,w,depth,bounds,local,fillStart,start,occurrence,data.Count-counted,prior);
+            SaveTemplate(blockHandle,w,depth,bounds,local,fillStart,start,occurrence,data.Count-counted,prior,path);
         data.PeeledStrokes.AddRange(local);
         data.PeeledStrokes.AddRange(data.Filled.Skip(fillStart));
         data.PeeledSections.AddRange(data.Sections.Skip(start));
@@ -275,7 +280,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
                 {
                     var center=(a.P+b.P)*.5+chord.Left*((1-bulge*bulge)/(4*bulge));
                     double radius=center.Distance(a.P);
-                    if(radius is >=800 and <=5000 && center.Valid)
+                    if(radius is >=400 and <=5000 && center.Valid)
                     {
                         data.Arcs.Add(new(center,radius,a.P,b.P,id+":"+k));
                         data.Info("BULGE_HINGE_CANDIDATE");

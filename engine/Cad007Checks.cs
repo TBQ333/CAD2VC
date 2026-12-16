@@ -54,8 +54,12 @@ internal static class Cad007Checks
             blocked.PreviewPlanClear.Contains(c.Id)==(c.Shape.Center!=default)),
             "one real obstacle holds exactly its individual preview owner");
         blocked.Warn("AMBIGUOUS_GEOMETRY",default,blocked.Columns[0].GroupId);
-        Check(Clashes(blocked)==0&&blocked.PreviewPlanClear.Count==0&&blocked.StructuralPlanClear.Count==0,
-            "group red cannot be confirmed through either owner map");
+        var originalRedGroup=new Spatial(Grid()).Run();
+        originalRedGroup.Warn("AMBIGUOUS_GEOMETRY",default,originalRedGroup.Columns[0].GroupId);
+        Check(Clashes(originalRedGroup)==0&&originalRedGroup.PreviewPlanClear.Count==0&&originalRedGroup.StructuralPlanClear.Count==0&&
+            Clashes(blocked)==0&&blocked.PreviewPlanClear.Count==5&&blocked.StructuralPlanClear.Count==5&&
+            !blocked.StructuralPlanClear.Contains(blocked.Columns[0].Id),
+            "group red blocks both owner maps, not an independently certified split group");
         var rotated=Grid();
         for(int i=0;i<rotated.Sections.Count;i++)
             if(rotated.Sections[i].Shape=="rect") rotated.Sections[i]=rotated.Sections[i] with {Yaw=45};
