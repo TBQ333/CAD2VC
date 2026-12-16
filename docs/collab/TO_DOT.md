@@ -1,36 +1,44 @@
-# TO_DOT — `CAD2VC` 全链路成品交付总工单（摆放正确度第一优先级）
+# TO_DOT — `CAD2VC-006`（P0 紧急修复：真实 300 万图元超大厂房 DWG 破冰 + 摆放正确度实机打通）
 
 - **Project**: `CAD2VC`（`J:\CAD2VC`；老仓库 `J:\VC` 仅供只读借鉴，**严禁改动 `J:\VC` 任何文件**）
-- **First Priority**: **摆放正确度（Placement Correctness）为绝对第一优先级！**
-  - **老板明确澄清**：这里说的“精度”**不是**只盯着坐标小数点后几毫米的数字游戏，而是 **在 Visual Components 三维场景里最终“摆得对不对”**——核心由 3 条硬标准衡量：
-    1. **种类摆对（Right Object）**：墙是墙、柱是柱、围栏是围栏、料架/板条箱绝不摆成 AGV、地面 5S 划线与输送线外框绝不乱摆假墙/假围栏；
-    2. **位置与朝向摆对（Right Pose & Continuity）**：落位对准图纸、长宽厚与门洞开口对得上、设备/门扇/输送线朝向不反 90°/180°、墙角与柱墙严丝合缝零穿模；
-    3. **少错摆、少漏摆（极低误摆率 + 高真件覆盖）**：绝不为了刷数量往场景里乱塞需要人工事后逐个删的错件，宁缺毋滥（灰区明确标 `ASSUMED_PREVIEW` / `RED_UNRESOLVED` 交由整组确认），但核心墙体、柱网、围栏与主力设备不能大片漏摆！
-- **Final Deliverable**: 直接可在 **Visual Components 5.1 / 5.2** 安装运行的一键布厂成品（`J:\CAD2VC\dist\` 四份离线便携安装包 + `docs/DELIVERY_REPORT.md`），已全部完成交付。
-- **Current Wave**: `ALL 5 WAVES COMPLETED`（5 / 5 全部闭环）
-- **Status**: `COMPLETED`
+- **Task**: `CAD2VC-006`（P0 实机破冰修复单）
+- **Status**: `ASSIGNED`
+- **First Priority**: **真实工厂大 DWG 在 VC 5.2 中能跑通并产出高「三维摆放正确度」的真实建筑与设备成品！**
 
 ---
 
-## 全链路 5 波交付闭环总览（全部 `PASS_MERGED` 合入 `main`）
+## 一、老板真机 VC 5.2 首测暴露的 3 个致命实锤缺陷（来自真实 300 万图元厂房图运行诊断）
 
-### ✅ Wave 1 · `CAD2VC-001`（Phase 0：精度优先双核对决与主引擎定型）— `PASS_MERGED @ fcc6638`
-- 定型 Track A（纯离线 C# `.NET 8` + ACadSharp 空间拓扑主核，`spatial_offline`）；6/6 合成基准预览层 36/36。
+老板安装 `CAD2VC-VC5.2-Full-Portable.zip` 后，对一张**真实超大厂房 DWG（`entityCount = 3,000,000`、约 `850m × 163m`，C# 引擎仅 39.3s 读完）**实测直接被拒绝执行：`拒绝或失败 · CAD2VC 暂未执行：INCOMPLETE_SOURCE`，全图输出 **0 墙 / 0 柱 / 0 围栏 / 0 可落位设备**。
 
-### ✅ Wave 2 · `CAD2VC-002`（四大核心结构件高精度攻坚与 `VERIFIED` 落位闸门）— `PASS_MERGED @ 9169d25`
-- 15/15 合成门禁全绿（11 基础图 Committed `89/89`、含预览 `101/101`；4 障碍变体精准拒认）；全 8 类门窗洞闭环。
-
-### ✅ Wave 3 · `CAD2VC-003`（高精度设备映射 + C# 顶视复用 + VC 三维预修剪与 3D 包络零穿模）— `PASS_MERGED @ 3a22678`
-- L/T/十字/斜角预修剪、嵌墙柱切让、门窗过梁/仅窗带窗台、`3370 mm` 围栏分段与门柱保留、零依赖 `winsqlite3` 只读 4,311 件官方顶视库；19/19 主集 Committed `239/239` / 预览 `251/251`、0 错摆 / 0 朝向错 / 0 蓝图 3D 包络穿模（559 体）。
-
-### ✅ Wave 4 · `CAD2VC-004`（极薄 VC 5.1 / 5.2 原生插件壳）— `PASS_MERGED @ 2d5f1c9`
-- `vc_plugin/` 10 个运行时文件 0 第三方导入 / 0 `tkinter` / 0 `OnRender`；CPython 3.11.6 与 VC 5.2 Python 3.14.7 双运行时 27/27 单测 + 26/26 蓝图回放全绿（547 参数体、6 设备 1 加载/5 克隆、7 负例全阻断、中文路径 EXE/DLL 端到端闭环、原生 Win32 计时器/HUD 烟测通过）。
-
-### ✅ Wave 5 · `CAD2VC-005`（全链路端到端总检 + 四份离线便携成品包 + 总览报告）— `PASS_MERGED @ c7f3fb1`
-- `dist/` 落盘 VC 5.1/5.2 Full & Lite 共 4 份离线便携包（含自包含单文件 `CAD2VC.exe`，Full 内嵌 4,311 条只读脱敏顶视特征，CRC/白名单/脱敏/隔离安装/80 次双运行时中文路径冷启解包全绿）；
-- 交付《CAD2VC 成品交付与精度对比总览报告》（`docs/DELIVERY_REPORT.md`），诚实明示真机 VC 视口、授权真图盲测、旧版同输入对比与可选 AI 为 `NOT_RUN` 并附三分钟装包与独立复核指引。
+根因已定位到具体源码：
+1. **致命缺陷 1（一刀切熔断直接罢工）—— `engine/Spatial.cs:54`**：
+   - `if (plan.Edges.Count > 600_000) { plan.Miss("ARRANGEMENT_CAP"); return r; }`
+   - 未先剥离机械碎线与重复块内部几何，就直接把 300 万图元里的全部边扔进 `Arrangement.Build`，一超 60 万边直接 `return r`，导致柱网、密度聚类、围栏、墙体一行都没跑！
+2. **致命缺陷 2（洁癖式全局一票否决连坐整图）—— `engine/Assembly3d.cs:53`、`engine/EquipmentRecognition.cs:27`、`vc_plugin/blueprint.py:412`**：
+   - 真实 AutoCAD 工厂图 100% 必然包含常规无害杂项（本次真图实测：`HIDDEN=28`、`DEGENERATE=10622`、`OTHER_ARC=147650`、`BULGE=547`、`FILL_NOT_RECTANGLE=734`、`FILL_NOT_STRIP=115`、`FILL_OPEN=118`、`FILL_LOOP_COUNT=13`、`FILL_PLANE=147`、`FILL_NONLINEAR_PATH=4`、`VARIABLE_WIDTH=10`、`UNSUPPORTED_ENTITY_OR_PLANE=289074`、`UNSUPPORTED_INSERT=522`、`READER_NOTIFICATION=626`）。
+   - 当前代码把**任何非空 `lossCounts`** 全判为致命 `INCOMPLETE_SOURCE`，直接全局连坐禁止一切三维装配，并把已经检出的 **291 个设备岛、33 个重复设备块族** 全部强行扼杀为 `RED_UNRESOLVED`！
+3. **致命缺陷 3（墙体配对过严 + 未自动接通本机 VC 资产索引）**：
+   - `engine/Walls.cs:10-25` 中 `Ridge()` 的 `Math.Abs(u.Cross(b.U)) > 0.002`（约 `0.11°`）与 `hi - lo < 3 * width` 在真实厂房图里极易漏掉短墙垛与微倾墙段；
+   - 安装包尚未提供自动发现/加载本机 VC eCatalog 资产映射（如用户配置或只读兼容本机 `asset_index.json` 索引），导致识别出设备型号后无法直接实例化原生三维件。
 
 ---
 
-## 下一阶段待命
-当前 5 波成品交付已全部完成，无需主动开发；待老板完成真机 VC 5.1 / 5.2 装包实测反馈，或提供授权真图与独立人工真值后，再签发新一轮专项工单。
+## 二、本单必须落地的 5 项硬改造（严禁继续只在干净合成小 DXF 上自嗨！）
+
+1. **彻底重构诊断分级：区分「常规无害统计（`infoCounts`）」vs「真正致命缺损（`fatalLossCounts`）」**：
+   - 将 `HIDDEN`、`DEGENERATE`、`OTHER_ARC`、`BULGE`、非墙体普通 `FILL_*`、`VARIABLE_WIDTH`、`UNSUPPORTED_ENTITY_OR_PLANE`、`UNSUPPORTED_INSERT`（非关键参照）、常规 `READER_NOTIFICATION` 从阻断级 `lossCounts` 迁入非阻断信息统计，**绝不允许这些真实 DWG 常规项触发 `INCOMPLETE_SOURCE` 掐死整图**！
+   - 只有真正导致文件不可读/缺单位/关键外部参照缺失时才标阻断；且局部问题（如局部 `EXPANSION_LIMIT` 或单组歧义）只隔离受影响局部区域/组，**严禁连坐整张厂房图的其余有效墙、柱、围栏与设备！**
+2. **先做「惰性块去重 + 机械碎线/密度前置剥离」，再进空间拓扑（彻底打穿 300 万图元大厂房！）**：
+   - 在进入 `Arrangement.Build` 之前，先按重复叶子设备块（每类块只分析 1 份模板几何，不暴力把几百份相同设备的几万根碎线全摊进平面求交！）+ 最小建筑结构尺度滤波剥离高频机械碎线与填充碎线，只将真正干净的大尺度建筑骨架边送入平面分割与空间拓扑；
+   - 即使面对 **300 万图元 / 850m×163m 超大厂房图**，也必须稳定完成**全图柱网拟合 + 墙体中轴/单线提取 + 设备岛外缘围栏拓扑**，绝不能直接 `ARRANGEMENT_CAP` 弃权！
+   - 若局部极密区域确实超预算，采用**按空间网格分区/分块处理（Tile/Zone Partitioning）**而非整图直接 `return r` 交白卷！
+3. **放宽并加固 `Walls.cs` 真实厂房适配能力**：
+   - 合理放宽平行容差（如 `≤ 0.5°`~`1°` 并结合端距偏差校验）与被门洞/嵌墙柱切出的短墙垛下限（不再一刀切要求 `长度 ≥ 3×墙厚` 且 `≥ 600mm` 导致 400~800mm 柱间短墙全漏）；
+   - 继续守死**三维摆放正确度第一优先级**：种类摆对、朝向摆对、墙角/柱墙/围栏零穿模、5S 地标线与输送线外框绝不误摆成假墙/假围栏。
+4. **解除设备识别全局连坐 + 打通本机 VC 资产发现**：
+   - 移除 `EquipmentRecognition.cs` 对无害杂项的一票否决，让重复设备块族与 `prebuilt_topview.sqlite`（4,311 件）真正产出高置信可落位设备（低置信/板条箱仍绝不乱认成 AGV）；
+   - 在 `vc_plugin/` 支持安全自动发现本机 VC eCatalog / My Models 资产索引（并允许在面板指定或平滑兼容本机已有只读索引），让真机点「一键安全布置」能真正摆出三维墙、柱、围栏与设备！
+5. **真图级压力回归 + 重打 4 份便携成品包**：
+   - 新增「含真实 DWG 常见噪音（`HIDDEN`/`DEGENERATE`/`OTHER_ARC`/`FILL_*`/`READER_NOTIFICATION`）+ 百万级重复设备块压力 + 柱间短墙垛」的自动化回归用例；
+   - 全量通过后重新生成 `J:\CAD2VC\dist\` 下 4 份最新离线便携安装包（含更新后的 `PACKAGES_MANIFEST.json`），将 `docs/collab/TO_GEMINI.md` 更新为 `Status: READY_FOR_GEMINI` 提交至 `dot/work` 触发主控终审！
