@@ -28,6 +28,24 @@ internal sealed partial class Spatial
         if(h0*h1<=0||Math.Min(Math.Abs(h0),Math.Abs(h1))<79.9999||
             Math.Max(Math.Abs(h0),Math.Abs(h1))>550.0001||
             Math.Abs(h0-h1)>Math.Max(12,.08*width)||hi-lo+1e-4<1.2*width) return null;
+        // Preserve byte-stable coordinates for previously accepted parallel
+        // rails (the portable archive uses frozen exact blueprints). Only
+        // this round-off-equivalent case reuses the prior operation order;
+        // measured short piers and genuinely tilted rails still use the
+        // tightened two-ended bounds above.
+        var direction=a.U;
+        if(Math.Abs(direction.Cross(b.U))<=1e-12)
+        {
+            double ax=(b.A-a.A).Dot(direction),ay=(b.B-a.A).Dot(direction);
+            double l=Math.Max(0,Math.Min(ax,ay)),h=Math.Min(a.Length,Math.Max(ax,ay));
+            V p=a.A+direction*l,q=a.A+direction*h;
+            V n=u.Left,v=b.U.Left;
+            double Signed(V point)=>v.Dot(b.A-point)/(v.Dot(n)+direction.Left.Dot(n)*Math.Sign(b.U.Dot(direction)));
+            double pHalf=Signed(p),qHalf=Signed(q),originalWidth=Math.Abs(pHalf+qHalf);
+            if(h-l>=600&&h-l>=3*originalWidth&&originalWidth is >=79.9999 and <=550.0001&&
+                Math.Abs(pHalf-qHalf)<=2.5)
+                return new(a,b,new(p+n*pHalf,q+n*qHalf,a.Id+"+"+b.Id,originalWidth));
+        }
         return new(a,b,new(begin,end,a.Id+"+"+b.Id,width));
     }
 
