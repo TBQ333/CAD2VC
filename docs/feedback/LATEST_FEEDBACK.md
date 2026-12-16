@@ -28,7 +28,13 @@
    - 明确记录：真实用户 300 万图元厂房 DWG 与 VC 5.2 原生 GUI 均为 `NOT_RUN`，仅证明离线回归与隔离冷安装通过，等待老板在 VC 5.2 实机复测。
 
 ## 下一阶段安排
-- **当前状态**：`STANDBY_USER_VC52_TRIAL`（暂停新工单派发，等待老板在真实 VC 5.2 换装新版 `CAD2VC-VC5.2-Full-Portable.zip` 复测真实 300 万图元厂房 DWG）。
-- **真机升级与重点观测提示**：
-  1. 因 `Install-CAD2VC.ps1` 严格防覆盖，请先关闭 VC 5.2 并移走旧启动器 `Documents\Visual Components\5.2\My Commands\Python 3\cmd_CAD2VC.py`，再解压新版 ZIP 运行安装脚本。
-  2. 若真图触发 `UNBOUNDED_INSERT` / `INSERT_INTEGRITY_BUDGET`（源自 `UNSUPPORTED_INSERT` 内无法计算有限包围盒的图元），或本机 `eCatalog/Cache` 目录条目超 50,000 导致自动发现跳过（可在面板手填 `asset_index.json` 绕过），请回传状态码与蓝图诊断计数，主控将立即签发 `CAD2VC-007` 精准收口。
+- **实机复测结果（`CAD2VC-006`）**：C# 引擎已 28.1s 跑通 321 万图元真实大厂房图（`COMPLETE`，193 柱 / 202 墙 / 404 设备岛），但真机 VC 5.2 暴露 4 项阻塞缺陷（按钮点击后全盘单线程解压 24,775 个 ZIP 烧 380s CPU、`SetTimer(None, ...)` 调度与面板刷新假死、巨型 `UNSUPPORTED_INSERT` 包络与 66 处柱/墙自冲突导致 0 `VERIFIED` 且无一键布置安全预览结构入口、`fences=0 / equipment=0` 及 1,205 红灯）。
+
+## P0 紧急派单：`CAD2VC-007`（根治 VC 5.2 卡加载 + 打通真图一键出 3D + 强制真机自测）
+- **Status**: `ASSIGNED`（已完成源码与实测蓝图深度解剖，补充架构红线并同步签发至 `docs/collab/TO_DOT.md`、`STATE.json`、`TO_GEMINI.md`，对齐 `main` 与 `dot/work`）
+- **核心目标**：
+  1. `vc_plugin` 0 设备 0ms 跳过资产扫盘，有设备时走持久化缓存 + `.eCat/catalog.xml` 按需秒级校验，彻底消灭全盘解压 2.4 万 ZIP；
+  2. 替换无窗口 `SetTimer(None, ...)` 为真实隐藏 `HWND` 消息窗定时器并补齐脱敏运行日志与各阶段面板实时刷新，真机首跑校验 `VcHost` 全套原生 SDK 调用链；
+  3. 根治 `LostInsertBounds` 巨型包络连坐整厂（0 `VERIFIED`）、`Spatial.Columns` 同心柱 30 处 `dist=0` 自冲突、`Joints`/`Assembly3dWalls` 周期柱贴墙 22 处未扣减、`Walls` 同墙双产 14 处冲突与 `PreTopology` 重复线误静音（119 `DUPLICATE_SOURCE`），同时解除 `blueprint.py` 预览组确认的全局冲突连坐并新增「一键布置全部安全预览结构」；
+  4. 按摆放正确度第一优先级打通真实大厂房围栏与安全设备识别、降噪红灯；
+  5. 重打 `dist/` 四份便携包并**强制在真实 VC 5.2 完成安装、分析不卡死、三维视口真实摆出墙/柱/围栏与一键清场复测**（严禁再写 `NOT_RUN`；私有图/截图仅留本地不入 Git），完成后提交 `dot/work` (`Status: READY_FOR_GEMINI`) 进入主控终审。
