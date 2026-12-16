@@ -23,4 +23,8 @@
    - `docs/DELIVERY_REPORT.md` 口径克制透明，明确标注 VC 5.1/5.2 真机 GUI 与原生 `.vcmx` 网格、授权真图盲测、冻结旧版对比及可选 AI 权重均为 `NOT_RUN`，并附完整三分钟装包试跑与 SHA-256 复核指引。
 
 ## 后续状态
-5 波交付计划已全部闭环完成，团队进入收官待命状态：等待老板于真机 VC 5.1/5.2 装包体验反馈，或提供经授权的真图 + 独立人工真值以触发后续真图盲测专项。
+5 波交付计划已闭环，老板在真实 VC 5.2 使用 `CAD2VC-VC5.2-Full-Portable.zip` 对真实 300 万图元超大厂房 DWG 首测暴露 `INCOMPLETE_SOURCE` / `ARRANGEMENT_CAP` 拒工问题。
+
+## P0 紧急派单：`CAD2VC-006`（真实 300 万图元大厂房 DWG 破冰）
+- **Status**: `ASSIGNED`（已在 `docs/collab/TO_DOT.md`、`docs/collab/STATE.json`、`docs/collab/TO_GEMINI.md` 完成同步签发并对齐 `main` 与 `dot/work`）
+- **核心目标**：根治 `Decode.cs` 重复/嵌套设备块展开预算耗尽、`Spatial.cs` 先拓扑后剥离触发 `ARRANGEMENT_CAP`、`Plan.Loss` 误把真实 DWG 常规无害杂项当作全局阻断、`Walls.cs` 短墙垛/平行容差过严、`Assembly3d.cs` 跨置信度局部冲突连坐整图，以及 `vc_plugin/` 自动发现本机 VC 资产与混装缺件不回滚整厂建筑；补齐百万级噪音/重复块压力回归并重打 `dist/` 四份最新便携包，完成后交 `dot/work` (`Status: READY_FOR_GEMINI`) 进入主控轻量终审。
