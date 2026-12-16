@@ -1,9 +1,9 @@
 {
   "project": "CAD2VC",
-  "phase": "P0 Hotfix (CAD2VC-007)",
-  "active_task": "CAD2VC-007",
+  "phase": "Precision Breakthrough (CAD2VC-008)",
+  "active_task": "CAD2VC-008",
   "status": "ASSIGNED",
-  "last_merged_task": "CAD2VC-006",
-  "last_merged_commit": "cb7dda3f9991230f589496159de58279b4f1ce8a",
+  "last_merged_task": "CAD2VC-007",
+  "last_merged_commit": "102d6d0134816215ca6569f5bcbb580b9ab6ba04",
   "legacy_reference_readonly": "J:\\VC"
 }
