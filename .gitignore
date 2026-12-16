@@ -1,0 +1,18 @@
+# Build & IDE
+bin/
+obj/
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+
+# Large model checkpoints & private factory drawings (NEVER commit!)
+ai_bench/weights/
+benchmarks/private_dwg/
+benchmarks/out/
+*.dwg
+*.dxf
+*.vcmx
+*.pth
+*.onnx
+*.sqlite

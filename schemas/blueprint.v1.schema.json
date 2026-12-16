@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cad2vc.local/schemas/blueprint.v1.schema.json",
+  "title": "CAD2VC Blueprint v1",
+  "description": "VC 5.1/5.2 specialized intermediate factory layout contract produced by the external CAD2VC engine and consumed by the thin VC assembly plugin.",
+  "type": "object",
+  "required": ["schemaVersion", "source", "units", "groups", "walls", "columns", "fences", "openings", "equipment", "issues"],
+  "properties": {
+    "schemaVersion": {
+      "const": "blueprint.v1"
+    },
+    "engineVersion": {
+      "type": "string"
+    },
+    "recognitionMode": {
+      "type": "string",
+      "enum": ["spatial_offline", "spatial_plus_dpss", "spatial_plus_cadspotting"]
+    },
+    "units": {
+      "const": "mm"
+    },
+    "source": {
+      "type": "object",
+      "required": ["fileName", "sha256", "entityCount", "elapsedMs"],
+      "properties": {
+        "fileName": { "type": "string" },
+        "sha256": { "type": "string" },
+        "entityCount": { "type": "integer", "minimum": 0 },
+        "elapsedMs": { "type": "number", "minimum": 0 },
+        "dominantAngleDeg": { "type": "number" },
+        "boundsMm": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 4,
+          "maxItems": 4
+        }
+      }
+    },
+    "groups": {
+      "type": "array",
+      "description": "High-level semantic groups (e.g., outer wall loop, main column grid, cell #1 fence ring) for zero-lag batch confirmation or toggle without picking individual lines.",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "label", "status", "memberCount"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string", "enum": ["wall_loop", "wall_partition", "column_grid", "fence_ring", "equipment_family"] },
+          "label": { "type": "string" },
+          "status": { "type": "string", "enum": ["VERIFIED", "ASSUMED_PREVIEW", "USER_CONFIRMED", "RED_UNRESOLVED"] },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "memberCount": { "type": "integer", "minimum": 0 },
+          "evidence": { "type": "array", "items": { "type": "string" } },
+          "svgSliceRelPath": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "walls": {
+      "type": "array",
+      "description": "Pre-trimmed VC-ready wall segments with L/T/cross junctions already resolved so VC placement has zero overlap.",
+      "items": {
+        "type": "object",
+        "required": ["id", "groupId", "status", "startMm", "endMm", "thicknessMm", "heightMm", "elevationMm", "sourceKind"],
+        "properties": {
+          "id": { "type": "string" },
+          "groupId": { "type": "string" },
+          "status": { "type": "string", "enum": ["VERIFIED", "ASSUMED_PREVIEW", "USER_CONFIRMED", "RED_UNRESOLVED"] },
+          "startMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "endMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "thicknessMm": { "type": "number", "minimum": 50, "maximum": 1200 },
+          "heightMm": { "type": "number", "minimum": 500 },
+          "elevationMm": { "type": "number" },
+          "sourceKind": { "type": "string", "enum": ["medial_axis_double", "wide_polyline", "hatch_solid", "single_line_envelope", "single_line_room", "ai_fused"] },
+          "assumptionNote": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "groupId", "status", "centerMm", "shape", "widthMm", "depthMm", "heightMm", "yawDeg"],
+        "properties": {
+          "id": { "type": "string" },
+          "groupId": { "type": "string" },
+          "status": { "type": "string", "enum": ["VERIFIED", "ASSUMED_PREVIEW", "USER_CONFIRMED", "RED_UNRESOLVED"] },
+          "centerMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "shape": { "type": "string", "enum": ["rect", "circle", "h_steel"] },
+          "widthMm": { "type": "number", "minimum": 100 },
+          "depthMm": { "type": "number", "minimum": 100 },
+          "heightMm": { "type": "number", "minimum": 1000 },
+          "yawDeg": { "type": "number" },
+          "gridAxis": { "type": ["string", "null"] },
+          "embeddedInWall": { "type": "boolean" }
+        }
+      }
+    },
+    "fences": {
+      "type": "array",
+      "description": "VC Generic Fence spans pre-segmented for exact non-integer lengths with corner post deduplication while preserving gate posts.",
+      "items": {
+        "type": "object",
+        "required": ["id", "groupId", "status", "startMm", "endMm", "heightMm", "keepStartPost", "keepEndPost"],
+        "properties": {
+          "id": { "type": "string" },
+          "groupId": { "type": "string" },
+          "status": { "type": "string", "enum": ["VERIFIED", "ASSUMED_PREVIEW", "USER_CONFIRMED", "RED_UNRESOLVED"] },
+          "startMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "endMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "heightMm": { "type": "number", "minimum": 600 },
+          "keepStartPost": { "type": "boolean" },
+          "keepEndPost": { "type": "boolean" },
+          "enclosedIslandId": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "openings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "hostId", "kind", "centerMm", "clearWidthMm", "clearHeightMm", "sillHeightMm", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "hostId": { "type": "string" },
+          "kind": { "type": "string", "enum": ["swing_door", "rolling_door", "sliding_door", "open_passage", "window", "safety_gate", "light_curtain", "conveyor_pass_through"] },
+          "centerMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "clearWidthMm": { "type": "number", "minimum": 100 },
+          "clearHeightMm": { "type": "number", "minimum": 100 },
+          "sillHeightMm": { "type": "number", "minimum": 0 },
+          "status": { "type": "string", "enum": ["VERIFIED", "ASSUMED_PREVIEW", "USER_CONFIRMED", "RED_UNRESOLVED"] },
+          "functionalSafety": { "const": "NOT_ASSESSED" }
+        }
+      }
+    },
+    "equipment": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "groupId", "status", "category", "centerMm", "yawDeg", "sizeMm"],
+        "properties": {
+          "id": { "type": "string" },
+          "groupId": { "type": "string" },
+          "status": { "type": "string", "enum": ["VERIFIED", "ASSUMED_PREVIEW", "USER_CONFIRMED", "RED_UNRESOLVED"] },
+          "category": { "type": "string" },
+          "vcCatalogHint": { "type": ["string", "null"] },
+          "blockFamily": { "type": ["string", "null"] },
+          "centerMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "yawDeg": { "type": "number" },
+          "sizeMm": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "description": "Exception queue shown in VC panel navigation; RED issues are never folded into batch green/yellow items.",
+      "items": {
+        "type": "object",
+        "required": ["id", "severity", "code", "summary", "positionMm"],
+        "properties": {
+          "id": { "type": "string" },
+          "severity": { "type": "string", "enum": ["RED", "YELLOW", "INFO"] },
+          "code": { "type": "string" },
+          "summary": { "type": "string" },
+          "positionMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "groupId": { "type": ["string", "null"] },
+          "svgSliceRelPath": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}
