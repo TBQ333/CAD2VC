@@ -1,9 +1,9 @@
 {
   "project": "CAD2VC",
-  "phase": "P0 Hotfix (CAD2VC-006)",
-  "active_task": "CAD2VC-006",
-  "status": "ASSIGNED",
-  "last_merged_task": "CAD2VC-005",
-  "last_merged_commit": "c7f3fb198db5d1c9ca6cb5d4271e83a6dbf8158b",
+  "phase": "CAD2VC-006 Completed (Awaiting VC 5.2 Real-DWG Trial)",
+  "active_task": null,
+  "status": "COMPLETED",
+  "last_merged_task": "CAD2VC-006",
+  "last_merged_commit": "cb7dda3f9991230f589496159de58279b4f1ce8a",
   "legacy_reference_readonly": "J:\\VC"
 }
