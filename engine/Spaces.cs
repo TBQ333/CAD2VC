@@ -14,7 +14,10 @@ internal sealed partial class Spatial
         var strokes=plan.Edges.Where(e=>e.Length>=300&&!muted.Contains(e.Id)).ToArray();
         var nearby=new Index<Seg>(strokes,e=>e.Box);
         var postIx=new Index<Section>(posts,p=>new(p.Center,p.Center));
-        bool Post(V p)=>postIx.Query(Box.Of(p,p).Grow(120)).Any(s=>s.Center.Distance(p)<=s.Width*.65+5);
+        Section? Anchor(V p)=>postIx.Query(Box.Of(p,p).Grow(120))
+            .Where(s=>s.Center.Distance(p)<=s.Width*.65+5)
+            .OrderBy(s=>s.Center.Distance(p)).ThenByDescending(s=>s.Width).FirstOrDefault();
+        bool Post(V p)=>Anchor(p)!=null;
         long bridgeLookups=0;
         HashSet<(V,V)> seen=[];
         bool capped=false;
@@ -52,6 +55,7 @@ internal sealed partial class Spatial
         var colIx=new Index<Result.Column>(r.Columns,s=>new(s.Shape.Center,s.Shape.Center));
         var reserved=new HashSet<(V,V)>();
         HashSet<string> assigned=[];
+        long deviceWork=0;
         foreach(var face in faces.OrderBy(f=>f.Area))
         {
             if(face.Area<1e6 || face.Ring.Length>2048) continue;
@@ -63,8 +67,9 @@ internal sealed partial class Spatial
             if(mark||conveyor)
             {
                 foreach(var s in actual) markings.Add(s.Id);
-                r.Warn(room?"CONFLICTING_ANCHORS":mark?"FLOOR_MARKING":"TRANSPORT_ENVELOPE",
-                    face.Bounds.Mid,null,room?"RED":"INFO");
+                rooms.Add((face,"forbidden"));
+                if(room) r.Local("CONFLICTING_ANCHORS",face.Bounds.Mid);
+                else r.Warn(mark?"FLOOR_MARKING":"TRANSPORT_ENVELOPE",face.Bounds.Mid,null,"INFO");
                 continue;
             }
             int device=-1;
@@ -72,15 +77,34 @@ internal sealed partial class Spatial
             foreach(int i in inside)
             {
                 var box=islands[i];
-                double clearance=actual.Min(s=>s.Dist(box.Mid)-.5*(Math.Abs(s.U.Y)*box.Size.X+Math.Abs(s.U.X)*box.Size.Y));
+                var hull=islandHull.GetValueOrDefault(box)??Hull.Corners(box);
+                if(hull.Length<3||!hull.All(face.Inside)) continue;
+                double clearance=double.PositiveInfinity;
+                foreach(var s in actual)
+                for(int k=0;k<hull.Length;k++)
+                {
+                    if(++deviceWork>1_000_000) {plan.Miss("ISLAND_BOUNDARY_BUDGET");return;}
+                    clearance=Math.Min(clearance,Hull.Distance(s,new(hull[k],hull[(k+1)%hull.Length],"")));
+                }
                 if(clearance is >=399.99 and <=2800.01) { device=i; break; }
             }
             if(inside.Length>0 && !room)
             {
-                int postCount=postIx.Query(face.Bounds.Grow(120)).Count(p=>actual.Any(s=>s.Dist(p.Center)<=p.Width*.65+5));
+                bool rhythm=actual.Any(e=>
+                {
+                    var ts=postIx.Query(e.Box.Grow(120)).Where(p=>e.Dist(p.Center)<=p.Width*.65+5)
+                        .Select(p=>Math.Round((p.Center-e.A).Dot(e.U),1)).Distinct().OrderBy(n=>n).Take(2048).ToArray();
+                    for(int k=2;k<ts.Length;k++)
+                    {
+                        double a=ts[k]-ts[k-1], b=ts[k-1]-ts[k-2];
+                        if(Math.Min(a,b)>=300&&Math.Abs(a-b)<=.15*Math.Max(a,b)) return true;
+                    }
+                    return false;
+                });
                 bool marked=labels.Any(s=>s.Safety);
                 bool swinging=face.Ring.Any(e=>e.Id[0]=='~'&&Hinge(e.A,e.B,60)!=null);
-                if(device>=0 && (postCount>=3 || marked || swinging))
+                if(device>=0 && (rhythm || marked || swinging ||
+                    postIx.Query(face.Bounds.Grow(120)).Where(p=>actual.Any(s=>s.Dist(p.Center)<=p.Width*.65+5)).Select(p=>p.Center).Distinct().Take(3).Count()==3))
                 {
                     string id=r.GroupId;
                     HashSet<V> occupied=[];
@@ -95,17 +119,35 @@ internal sealed partial class Spatial
                     }
                     if(count==0) continue;
                     r.Groups.Add(new(id,"fence_ring","设备区外缘屏障",count,
-                        ["outside_dense_leaf_or_cluster","supported_boundary",marked?"safety_anchor":swinging?"swing_gap":"post_support"],actual[0].Mid));
+                        ["outside_dense_leaf_or_cluster","supported_boundary",..(marked?new[]{"safety_anchor"}:[]),
+                         ..(swinging?new[]{"swing_gap"}:[]),..(rhythm?new[]{"post_support"}:[])],actual[0].Mid));
                     foreach(var g in face.Ring.Where(e=>e.Id[0]=='~'))
                     {
                         var h=r.Fences.FirstOrDefault(f=>f.GroupId==id && f.Edge.Dist(g.A)<.1);
-                        if(h!=null) r.Openings.Add(new($"O{r.Openings.Count+1}",h.Id,"safety_gate",g.Mid,g.Length,[g.Id]));
+                        var h2=r.Fences.FirstOrDefault(f=>f.GroupId==id && f.Edge.Dist(g.B)<.1);
+                        var p=Anchor(g.A); var q=Anchor(g.B); var hinge=Hinge(g.A,g.B,60);
+                        if(h==null||h2==null||h==h2||p==null||q==null||p.Center==q.Center||
+                            (hinge==null&&!marked))
+                        {r.Local("GATE_WITHOUT_INDEPENDENT_JAMBS",g.Mid,"fence_ring");continue;}
+                        var u=g.U;
+                        double lo=(p.Center-g.A).Dot(u)+Projection(p,u);
+                        double hi=(q.Center-g.A).Dot(u)-Projection(q,u);
+                        lo=Math.Max(0,lo); hi=Math.Min(g.Length,hi);
+                        double net=hi-lo;
+                        if(net<MinOpening("safety_gate")-.000001)
+                        {r.Local("GATE_TOO_NARROW",g.Mid,"fence_ring");continue;}
+                        double half=Math.Max(35,Math.Max(Projection(p,u.Left),Projection(q,u.Left)));
+                        if(Physical.Blocked(g.A,u,lo,hi,half))
+                        {r.Local("GATE_OBSTRUCTION",g.Mid,"fence_ring");continue;}
+                        string[] refs=[h.Edge.Id,h2.Edge.Id,..p.Id.Split('+'),..q.Id.Split('+'),..(hinge!=null?new[]{hinge.Id}:[])];
+                        r.Openings.Add(new($"O{r.Openings.Count+1}",h.Id,"safety_gate",g.A+u*((hi+lo)/2),
+                            net,refs.Distinct().ToArray(),Gross:g.Length,Axis:Unoriented(u),Peer:h2.Id));
                     }
                 }
                 else
                 {
                     foreach(var s in actual) markings.Add(s.Id);
-                    r.Warn("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid);
+                    r.Local("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid,"fence_ring");
                 }
                 continue;
             }
@@ -114,7 +156,7 @@ internal sealed partial class Spatial
             if(!room&&!enclosing)
             {
                 if(face.Area>=4e6 && face.Area*2/face.Ring.Sum(e=>e.Length)>550)
-                    r.Warn("UNLABELED_CLOSED_FACE",actual[0].Mid);
+                    r.Local("UNLABELED_CLOSED_FACE",actual[0].Mid);
                 continue;
             }
             if(face.Area*2/face.Ring.Sum(e=>e.Length)<=550) continue;

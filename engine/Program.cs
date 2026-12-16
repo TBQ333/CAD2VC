@@ -85,7 +85,7 @@ internal static class Program
         var b=p.Extents;
         return new
         {
-            schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.1.0",units="mm",
+            schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.2.0",units="mm",
             source=new { fileName=alias,sha256=sha,entityCount=p.Count,elapsedMs=ms,insUnits=p.InsUnits,
                 boundsMm=new[]{b.Min.X,b.Min.Y,b.Max.X,b.Max.Y},coverage=p.Loss.Count==0?"COMPLETE":"PARTIAL",
                 lossCounts=p.Loss,modelSpaceOnly=true, deviceIslands=p.Devices.Count },
@@ -102,8 +102,10 @@ internal static class Program
                 heightMm=2000,keepStartPost=f.First,keepEndPost=f.Last,enclosedIslandId=f.Island,sourceIds=new[]{f.Edge.Id},
                 assumptionNote="height assumed"}),
             openings=r.Openings.Select(o=>new{id=o.Id,hostId=o.HostId,status=o.Status,kind=o.Kind,centerMm=o.Center.XY,
-                clearWidthMm=o.Width,clearHeightMm=2100,sillHeightMm=0,functionalSafety="NOT_ASSESSED",sourceIds=o.Sources,
-                assumptionNote="plan gap only; height assumed; actual clearance not assessed"}),
+                clearWidthMm=o.Width,grossWidthMm=o.Gross,clearHeightMm=o.Height??2100,sillHeightMm=o.Sill,
+                axisMm=o.Axis.XY,peerHostId=o.Peer,functionalSafety="NOT_ASSESSED",sourceIds=o.Sources,
+                assumptionNote=o.Height.HasValue?"planar aperture bound; physical height and safety not assessed":
+                    "planar aperture bound; height assumed; 3D clearance and safety not assessed"}),
             equipment=Array.Empty<object>(),
             issues=r.Issues.Select(i=>new{id=i.Id,code=i.Code,summary=i.Detail==null?i.Code:i.Code+": "+i.Detail,
                 severity=i.Severity,positionMm=i.Position.XY,groupId=i.GroupId,svgSliceRelPath=paths.GetValueOrDefault(i.Id)})

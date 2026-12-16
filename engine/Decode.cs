@@ -65,7 +65,7 @@ internal sealed class Decode
     {
         if(depth>24) { data.Miss("DEPTH_LIMIT"); return; }
         int ordinal=0, begin=data.Edges.Count, start=data.Sections.Count;
-        int labelStart=data.Labels.Count, arcStart=data.Arcs.Count;
+        int labelStart=data.Labels.Count, arcStart=data.Arcs.Count, fillStart=data.Filled.Count;
         bool leaf=depth>0;
         foreach(var entity in entities)
         {
@@ -88,6 +88,11 @@ internal sealed class Decode
                     Visit(i.Block.Entities,Ocs(w,i.Normal).Child(i),id,depth+1);
                     active.Remove(i.Block.Handle);
                     break;
+                case Solid or Hatch:
+                    if(Fills.Try(entity,w.At,id,out var axis,out var reason)) data.Filled.Add(axis);
+                    else if(entity is Solid solid&&Blockage.Solid(solid,w.At,out var blocker)) data.Obstructions.Add(new(id,blocker));
+                    else data.Miss(reason);
+                    break;
                 case Line l when Math.Abs(l.StartPoint.Z)<Eps && Math.Abs(l.EndPoint.Z)<Eps:
                     Edge(w.Point(l.StartPoint),w.Point(l.EndPoint),id);
                     break;
@@ -98,7 +103,9 @@ internal sealed class Decode
                     break;
                 case Polyline2D p when Flat(p.Normal)&&Math.Abs(p.Elevation)<Eps:
                     var g=Ocs(w,p.Normal);
-                    Poly(p.Vertices.Select(v=>(g.Point(v.Location),v.Bulge,v.StartWidth,v.EndWidth)).ToArray(),
+                    Poly(p.Vertices.Select(v=>(g.Point(v.Location),v.Bulge,
+                        v.StartWidth==0&&v.EndWidth==0?p.StartWidth:v.StartWidth,
+                        v.StartWidth==0&&v.EndWidth==0?p.EndWidth:v.EndWidth)).ToArray(),
                         p.IsClosed,0,g,id);
                     break;
                 case Arc a when Flat(a.Normal)&&Math.Abs(a.Center.Z)<Eps&&w.Similar:
@@ -118,7 +125,7 @@ internal sealed class Decode
                     Text(Ocs(w,t.Normal).Point(t.InsertPoint),t.Value,id);
                     break;
                 case MText m when Flat(m.Normal)&&Math.Abs(m.InsertPoint.Z)<Eps:
-                    Text(w.Point(m.InsertPoint),m.PlainText+" "+m.Value,id);
+                    Text(w.Point(m.InsertPoint),m.Value,id);
                     break;
                 default: data.Miss("UNSUPPORTED_ENTITY_OR_PLANE"); break;
             }
@@ -138,12 +145,20 @@ internal sealed class Decode
         if(Math.Min(bounds.Size.X,bounds.Size.Y)<350||Math.Max(bounds.Size.X,bounds.Size.Y)>20000
             || (!rack&&local.Count(e=>e.Length<1800)<local.Count*.55)) return;
         data.Devices.Add(bounds);
+        data.DeviceFootprints[bounds]=Hull.Of(local.SelectMany(e=>new[]{e.A,e.B}));
+        // Remove ownership only for role recognition; their material can
+        // still obstruct a physical aperture after a machine is peeled.
+        data.PeeledStrokes.AddRange(local);
+        data.PeeledStrokes.AddRange(data.Filled.Skip(fillStart));
+        data.PeeledSections.AddRange(data.Sections.Skip(start));
         data.Edges.RemoveRange(begin,local.Count);
         data.Sections.RemoveRange(start,data.Sections.Count-start);
         // A peeled machine occurrence owns its text and sweeps as well as its
         // strokes. Its inner belt label cannot veto a physically separate ring.
         data.Labels.RemoveRange(labelStart,data.Labels.Count-labelStart);
         data.Arcs.RemoveRange(arcStart,data.Arcs.Count-arcStart);
+        data.Filled.RemoveRange(fillStart,data.Filled.Count-fillStart);
+
     }
 
     void Edge(V a,V b,string id,double width=0)
@@ -157,6 +172,9 @@ internal sealed class Decode
     {
         if(vertices.Length<2) { data.Miss("EMPTY_POLYLINE"); return; }
         int n=vertices.Length-(closed?0:1);
+        if(closed && n==12 && width==0 && vertices.All(q=>q.S==0&&q.E==0&&Math.Abs(q.Bulge)<Eps)
+            && Sections.H(vertices.Select(v=>v.P).ToArray(),id) is { } profile)
+        { data.Sections.Add(profile); return; }
         // Preserve complete closed sections before planar overlay splits their
         // edges against rails, embedded walls or equipment details.
         if(closed && n==4 && width==0 && vertices.All(q=>q.S==0&&q.E==0&&Math.Abs(q.Bulge)<Eps))
@@ -184,8 +202,10 @@ internal sealed class Decode
     {
         string s=Regex.Replace(value??"",@"\\U\+([0-9A-Fa-f]{4})",m=>((char)Convert.ToInt32(m.Groups[1].Value,16)).ToString()).ToUpperInvariant();
         bool Has(params string[] words)=>words.Any(s.Contains);
+        var opening=OpeningText.Read(s);
         data.Labels.Add(new(pos,Has("办公室","配电间","值班室","工具间","车间","仓库","厂房","OFFICE","ROOM","WORKSHOP"),
             Has("通道","暂存","成品区","叉车","划线","物流区","5S","AISLE","FORKLIFT","STAGING"),
-            Has("围栏","护栏","安全门","防护网","FENCE","GUARD"),Has("输送","辊道","滚筒","CONVEYOR"),id));
+            Has("围栏","护栏","安全门","防护网","FENCE","GUARD"),opening.Kind!="conveyor_pass_through"&&Has("输送","辊道","滚筒","CONVEYOR"),id,
+            opening.Kind,opening.Sill,opening.Height));
     }
 }

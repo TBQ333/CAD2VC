@@ -16,6 +16,9 @@ from time import perf_counter
 
 from fixtures import CONTROL_FACTORIES, FACTORIES, synthesize, write_json
 from score_blueprint import PREVIEW, ROOMS, ValidationError, read_json, score
+from wave2_clearance_fixtures import CLEARANCE_ATTACK_FACTORIES, synthesize_clearance_attacks
+from wave2_fixtures import WAVE2_FACTORIES, synthesize_wave2
+from wave2_score import OPENING_KINDS, labelled_for_wave2, score_wave2
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -187,7 +190,7 @@ def real_inputs(aliases):
         yield alias, drawing[0], child_path(src_root, alias+".labels.json")
 
 
-def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout):
+def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout, wave):
     truth = read_json(labels)
     if truth.get("caseId") != alias:
         raise ValidationError("the label's alias differs from the registered case id")
@@ -205,12 +208,17 @@ def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout):
     blueprint = read_json(blueprint_path)
     if blueprint.get("recognitionMode") != "spatial_offline":
         raise ValidationError("mandatory offline Track A did not declare spatial_offline")
-    metrics = score(blueprint, truth, schema, source_label=alias, artifact_root=case_dir)
+    if wave == 2:
+        metrics = score_wave2(blueprint, truth, schema, alias=alias, artifact_root=case_dir)
+        grading_truth = labelled_for_wave2(truth)
+    else:
+        grading_truth = truth
+        metrics = score(blueprint, truth, schema, source_label=alias, artifact_root=case_dir)
     runtime["engineReportedElapsedMs"] = blueprint["source"]["elapsedMs"]
     if "stageElapsedMs" in blueprint:
         runtime["engineReportedStageElapsedMs"] = blueprint["stageElapsedMs"]
     # No sample count from synthetic overlays is ever described as VC pictures or mesh QA.
-    overlay_svg(case_dir / "comparison-15m.svg", blueprint, truth)
+    overlay_svg(case_dir / "comparison-15m.svg", blueprint, grading_truth)
     tracks["A"] = {"status": "MEASURED", "runtime": runtime, "metrics": metrics,
                    "localComparisonSvg": alias+"/comparison-15m.svg"}
     if sha256(drawing) != truth["inputSha256"].lower():
@@ -225,7 +233,7 @@ def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout):
                 tracks[track] = {"status": "NOT_RUN", "reason": "no verified same-input case supplied"}
                 continue
             candidate = read_json(path)
-            comparison = score(candidate, truth, schema, source_label=alias, artifact_root=path.parent)
+            comparison = score(candidate, grading_truth, schema, source_label=alias, artifact_root=path.parent)
             if track == "AB" and comparison["mode"] not in ("spatial_plus_dpss", "spatial_plus_cadspotting"):
                 raise ValidationError("the supplied AB blueprint does not exercise one of the optional models")
         except (OSError, ValueError) as exc:
@@ -292,6 +300,8 @@ def main(argv=None):
     p.add_argument("--timeout", type=float, default=1800, help="watchdog, NOT a placement or release SLA")
     p.add_argument("--enforce-synthetic", action="store_true",
                    help="exit 2 when a strict authored synthetic fixture check does not pass")
+    p.add_argument("--wave", type=int, choices=(1, 2), default=1,
+                   help="1 preserves the Phase 0 six-fixture contract; 2 adds high-evidence placement gates")
     args = p.parse_args(argv)
     try:
         run = child_path(BENCH_DIR/"out", name(args.run_name))
@@ -309,6 +319,9 @@ def main(argv=None):
         schema = read_json(ROOT/"schemas"/"blueprint.v1.schema.json")
         run.mkdir(parents=True, exist_ok=False)
         synthetic = synthesize(run/"fixtures")
+        if args.wave == 2:
+            synthetic.extend(synthesize_wave2(run/"fixtures"))
+            synthetic.extend(synthesize_clearance_attacks(run/"fixtures"))
         if args.generate_only:
             print(f"FIXTURES_GENERATED {len(synthetic)} path={run.relative_to(ROOT).as_posix()}")
             return 0
@@ -319,7 +332,7 @@ def main(argv=None):
             raise ValidationError("duplicate registered case alias")
         for alias, drawing, truth in registered:
             try:
-                cases.append(_one(alias, drawing, truth, run, engine, compare, schema, args.timeout))
+                cases.append(_one(alias, drawing, truth, run, engine, compare, schema, args.timeout, args.wave))
             except (OSError, ValueError) as exc:
                 # Exceptions can carry local paths; only private ignored logs record full details.
                 with (run/"errors.local.log").open("a", encoding="utf-8") as log:
@@ -330,7 +343,9 @@ def main(argv=None):
         notes = []
         preview = summary["includingPreview"]
         committed = summary["committed"]
-        if preview["measuredCaseCount"] != len(FACTORIES):
+        controls_and_wave2 = len(FACTORIES)+len(WAVE2_FACTORIES)
+        expected_cases = (controls_and_wave2+len(CLEARANCE_ATTACK_FACTORIES) if args.wave == 2 else len(FACTORIES))
+        if preview["measuredCaseCount"] != expected_cases:
             notes.append("SYNTHETIC_CASE_EXECUTION_OR_CONTRACT_BLOCK")
         if preview["fiveCoreCounts"]["wrongPlacements"]:
             notes.append("SYNTHETIC_PREVIEW_WRONG_PLACEMENTS")
@@ -345,6 +360,25 @@ def main(argv=None):
         mae = preview["wallThicknessMaeMm"]
         if mae is None or mae > 20:
             notes.append("WALL_THICKNESS_EVIDENCE_OR_MAE_BLOCK")
+        opening_kind_evidence = None
+        if args.wave == 2:
+            kinds = set()
+            for item in synth_results:
+                a = item.get("tracks",{}).get("A",{})
+                if a.get("status") != "MEASURED":
+                    continue
+                gates = a["metrics"]["wave2Gate"]
+                if gates["verifiedBadge"] != "PASS" or gates["reviewBadge"] != "PASS":
+                    notes.append(f"WAVE2_CASE_PLACEMENT_BLOCK:{item['caseId']}")
+                else:
+                    kinds.update(gates["declaredOpeningKinds"])
+            opening_kind_evidence = {"verifiedKindsInCompleteCases":sorted(kinds),
+                                     "missingKinds":sorted(OPENING_KINDS-kinds)}
+            if OPENING_KINDS-kinds:
+                notes.append("WAVE2_MISSING_VERIFIED_OPENING_FAMILIES")
+            net_mae = committed["wallThicknessMaeMm"]
+            if net_mae is None or net_mae > 20:
+                notes.append("WAVE2_VERIFIED_WALL_THICKNESS_EVIDENCE_OR_MAE_BLOCK")
         release = ["NOT_ASSESSED_3D", "OFFLINE_NETWORK_DENIAL_NOT_ENFORCED_BY_RUNNER",
                    "HOST_NOT_TESTED"]
         if not real:
@@ -353,14 +387,18 @@ def main(argv=None):
             release.append("REAL_COMPARISON_FAILED")
         if sha256(engine) != pinned_engine_digest:
             raise ValidationError("engine binary changed during the comparison, do not use these results")
-        write_json(run/"report.json", {"benchmarkVersion":"cad2vc.phase0.v1",
+        write_json(run/"report.json", {"benchmarkVersion": ("cad2vc.wave2.v1" if args.wave == 2 else "cad2vc.phase0.v1"),
             "engineSha256":pinned_engine_digest, "syntheticSummary":summary,
             "originalFiveControlSummary":summarize(synth_results[:len(CONTROL_FACTORIES)]),
-            "adversarialNewFixtureSummary":summarize(synth_results[len(CONTROL_FACTORIES):]),
+            "adversarialNewFixtureSummary":summarize(synth_results[len(CONTROL_FACTORIES):len(FACTORIES)]),
+            "originalSixWave1CorpusSummary":summarize(synth_results[:len(FACTORIES)]),
+            "wave2OnlySummary":summarize(synth_results[len(FACTORIES):controls_and_wave2]) if args.wave == 2 else None,
+            "wave2ClearanceRegressionSummary":summarize(synth_results[controls_and_wave2:]) if args.wave == 2 else None,
+            "wave2OpeningFamilies":opening_kind_evidence,
             "realSummary":summarize(cases[len(synthetic):]) if real else None,
             "cases":cases, "strictSyntheticGate":"PASS" if not notes else "BLOCK",
             "syntheticBlockers":notes, "releaseLimitations":release})
-        print(f"SYNTHETIC {'BLOCK' if notes else 'PASS'} cases={preview['measuredCaseCount']}/{len(FACTORIES)} "
+        print(f"SYNTHETIC {'BLOCK' if notes else 'PASS'} cases={preview['measuredCaseCount']}/{expected_cases} "
               f"report={run.relative_to(ROOT).as_posix()}/report.json")
         return 2 if args.enforce_synthetic and notes else 0
     except (ValidationError, OSError, ValueError) as exc:

@@ -31,15 +31,28 @@ internal sealed partial class Spatial
         var strokes=plan.Edges.Where(e=>e.Length>=600&&Structural(e)).ToArray();
         var site=new Index<int>(Enumerable.Range(0,strokes.Length),i=>strokes[i].Box);
         var devices=new Index<Box>(islands,b=>b);
+        var forbidden=new Index<Face>(rooms.Where(x=>x.kind=="forbidden").Select(x=>x.face),f=>f.Bounds);
         List<Strip> pairs=[];
         var groups=new Dictionary<string,List<Result.Wall>>();
+        bool Veto(Seg s)
+        {
+            if(devices.Query(s.Box.Grow(100)).Any(d=>d.Grow(50).Contains(s.Mid))) return true;
+            return words.Query(s.Box.Grow(s.Width/2+30)).Any(t=>
+                (t.Transport||t.Mark||t.Opening=="window")&&s.Dist(t.At)<=s.Width/2+30)||
+                forbidden.Query(s.Box).Any(face=>face.Inside(s.Mid));
+        }
+        foreach(var s in plan.Filled)
+        {
+            if(Veto(s)) continue;
+            groups[s.Id]=[new("","",s,"hatch_solid",[s.Id])];
+        }
         long visits=0;
         for(int i=0;i<strokes.Length;i++)
         {
             var s=strokes[i];
             if(s.Width!=0)
             {
-                if(s.Width is >=80 and <=550)
+                if(s.Width is >=80 and <=550&&!Veto(s))
                 {
                     groups[s.Id]=[new("","",s,"wide_polyline",[s.Id])];
                     structural.Add(s.Id);
@@ -53,18 +66,19 @@ internal sealed partial class Spatial
                 var pair=Ridge(s,strokes[j]);
                 if(pair==null) continue;
                 var axis=pair.Axis;
-                if(devices.Query(axis.Box.Grow(100)).Any(d=>d.Grow(50).Contains(axis.Mid))) continue;
-                if(words.Query(axis.Box.Grow(axis.Width/2+30)).Any(t=>(t.Transport||t.Mark)&&axis.Dist(t.At)<=axis.Width/2+30)) continue;
+                if(Veto(axis)) continue;
                 pairs.Add(pair);
             }
         }
         var incident=pairs.SelectMany(p=>new[]{(p.A.Id,p),(p.B.Id,p)}).ToLookup(t=>t.Id,t=>t.p);
         var uncertain=new HashSet<string>();
+        long conflictWork=0;
         bool Conflicts(Strip p)
         {
             foreach(var s in new[]{p.A,p.B})
             foreach(var other in incident[s.Id])
             {
+                if(++conflictWork>1_000_000) { plan.Miss("MEDIAL_CONFLICT_BUDGET");return true; }
                 if(p==other) continue;
                 var u=p.Axis.U;
                 double x=(other.Axis.A-p.Axis.A).Dot(u), y=(other.Axis.B-p.Axis.A).Dot(u);
@@ -76,7 +90,7 @@ internal sealed partial class Spatial
         {
             if(Conflicts(p))
             {
-                if(uncertain.Add(p.A.Id)) r.Warn("AMBIGUOUS_MULTI_RAIL",p.Axis.Mid);
+                if(uncertain.Add(p.A.Id)) r.Local("AMBIGUOUS_MULTI_RAIL",p.Axis.Mid);
                 uncertain.Add(p.B.Id);
                 continue;
             }
@@ -94,6 +108,7 @@ internal sealed partial class Spatial
         HashSet<(V,V)> emitted=[];
         foreach(var (face,kind) in rooms)
         {
+            if(kind=="forbidden") continue;
             string id=r.GroupId;
             int before=r.Walls.Count;
             foreach(var s in face.Ring)
@@ -108,33 +123,4 @@ internal sealed partial class Spatial
         }
     }
 
-    void Gaps()
-    {
-        var ix=new Index<Result.Wall>(r.Walls,w=>w.Edge.Box);
-        HashSet<(string,string)> used=[];
-        long lookups=0;
-        foreach(var w in r.Walls)
-        foreach(var (a,u) in new[]{(w.Edge.A,w.Edge.U*(-1)),(w.Edge.B,w.Edge.U)})
-        {
-            Result.Wall? next=null;
-            double gap=5001;
-            foreach(var other in ix.Query(Box.Of(a,a+u*5000).Grow(30)))
-            {
-                if(++lookups>1_000_000) { plan.Miss("GAP_BUDGET"); return; }
-                if(w==other||Math.Abs(u.Cross(other.Edge.U))>.01) continue;
-                foreach(var b in new[]{other.Edge.A,other.Edge.B})
-                {
-                    var d=b-a;
-                    if(d.Dot(u)<=0||Math.Abs(d.Cross(u))>5||d.Length>=gap) continue;
-                    gap=d.Length; next=other;
-                }
-            }
-            if(next==null||gap is <500 or >5000||used.Contains((next.Id,w.Id))) continue;
-            var b2=a+u*gap;
-            var arc=Hinge(a,b2,Math.Max(w.Edge.Width,next.Edge.Width)/2+10);
-            if(arc==null) continue;
-            used.Add((w.Id,next.Id));
-            r.Openings.Add(new($"O{r.Openings.Count+1}",w.Id,"swing_door",(a+b2)*.5,gap,[w.Edge.Id,next.Edge.Id,arc.Id]));
-        }
-    }
 }

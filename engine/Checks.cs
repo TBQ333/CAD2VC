@@ -185,6 +185,57 @@ internal static class Checks
             File.Delete(drawing);
             Directory.Delete(cliRoot);
         }
+        Assert(Fills.Selftest(),"solid/hatch measured wall extraction");
+        Plan valid=new();
+        Line(valid,new(13000,0),new(22000,0)); Line(valid,new(14000,240),new(21000,240));
+        var signed=new Spatial(valid).Run();
+        Assert(signed.Walls.Single().Status=="VERIFIED"&&signed.Groups.Single().Status=="VERIFIED","clean measured wall commits");
+        valid.Miss("UNRESOLVED_XREF");
+        Assert(new Spatial(valid).Run().Walls.Single().Status==Result.Preview,"global loss blocks measured wall");
+        var h=Sections.H(new V[]{new(0,0),new(480,0),new(480,60),new(280,60),new(280,340),new(480,340),
+            new(480,400),new(0,400),new(0,340),new(200,340),new(200,60),new(0,60)}.Select(v=>
+                new V(4500,-6700)+V.Polar(.61)*v.X+V.Polar(.61).Left*v.Y).ToArray(),"h");
+        Assert(h is {Shape:"h_steel"}&&Math.Abs(h.Width-480)<1e-6&&Math.Abs(h.Yaw-.61*180/Math.PI)<1e-6,"rotated closed H profile");
+        foreach(var kind in new[]{"rolling_door","sliding_door","open_passage","window","light_curtain","conveyor_pass_through"})
+        {
+            var aperture=new Plan();
+            foreach(double y in new[]{0,240})
+            {
+                Line(aperture,new(0,y),new(3800,y)); Line(aperture,new(5100,y),new(9400,y));
+            }
+            Line(aperture,new(3800,0),new(3800,240)); Line(aperture,new(5100,0),new(5100,240));
+            var at=new V(4450,120);
+            bool window=kind=="window";
+            if(window)
+            {
+                Line(aperture,new(3800,70),new(5100,70)); Line(aperture,new(3800,170),new(5100,170));
+            }
+            aperture.Labels.Add(new(at,false,false,false,false,"typed",kind,window?950:0));
+            var p=new Spatial(aperture).Run();
+            Assert(p.Openings.Single().Status=="VERIFIED"&&p.Openings.Single().Sill==(window?950:0)&&
+                p.Openings.Single().Width==1300,kind+" independent jamb proof");
+            Line(aperture,new(4430,-30),new(4430,250));
+            Assert(new Spatial(aperture).Run().Openings.Count==0,kind+" rejects occupied gap");
+        }
+        V across=V.Polar(.7), side=across.Left;
+        var exact=new Plan();
+        var near=new Seg(across*300+side*150,across*700+side*150,"near",50);
+        exact.Filled.Add(near);
+        Assert(!new Clearance(exact).Blocked(default,across,0,1000,60),"oblique nearby AABB is not a physical obstruction");
+        exact.Filled.Add(new(across*450-side*190,across*450+side*190,"fill-cross",90));
+        Assert(new Clearance(exact).Blocked(default,across,0,1000,60),"filled wall blocks aperture");
+        var shortPart=new Plan();
+        shortPart.Edges.Add(new(new(900,-10),new(900,10),"short"));
+        Assert(new Clearance(shortPart).Blocked(default,new(1,0),65,1100,70),"short stroke blocks safety aperture");
+        var revealed=new Plan();
+        revealed.PeeledSections.Add(new(new(460,20),260,260,0,"circle","device-leaf"));
+        Assert(new Clearance(revealed).Blocked(default,new(1,0),0,1300,110),"peeled section remains physical evidence");
+        var jamb=new Plan();
+        jamb.Edges.Add(new(new(0,-150),new(0,150),"jamb",200));
+        Assert(new Clearance(jamb).Blocked(default,new(1,0),0,1300,150),"thick jamb is not exempted");
+        var island=new Plan();
+        island.Obstructions.Add(new("small-polygon",[new(350,-100),new(620,-100),new(620,100),new(350,100)]));
+        Assert(new Clearance(island).Blocked(default,new(1,0),65,1175,65),"exact compact SOLID blocks safety gate");
         Console.WriteLine($"PASS total={count}");
         return 0;
     }

@@ -58,6 +58,44 @@ class Dxf:
         self._entity("LWPOLYLINE", [(100, "AcDbPolyline"), (90, len(points)),
                                      (70, int(closed))] + coord)
 
+    def wide_poly(self, points, widths):
+        if len(points) != len(widths) + 1:
+            raise ValueError("one width pair per open centerline segment")
+        coord = []
+        for i, p in enumerate(points):
+            coord.extend([(10, p[0]), (20, p[1])])
+            if i < len(widths):
+                coord.extend([(40, widths[i][0]), (41, widths[i][1])])
+        self._entity("LWPOLYLINE", [(100, "AcDbPolyline"), (90, len(points)), (70, 0)] + coord)
+
+    def wide_poly2d(self, points, width):
+        parent = self.handle()
+        tag = self.blocks[self.where]
+        tag.extend([(0, "POLYLINE"), (5, parent), (330, self.record[self.where]),
+                    (100, "AcDbEntity"), (8, "0"), (100, "AcDb2dPolyline"), (66, 1)]
+                   + self._pt(10, (0, 0)) + [(70, 0), (40, width), (41, width)])
+        for p in points:
+            tag.extend([(0, "VERTEX"), (5, self.handle()), (330, parent), (100, "AcDbEntity"),
+                        (8, "0"), (100, "AcDbVertex"), (100, "AcDb2dVertex")]
+                       + self._pt(10, p) + [(40, width), (41, width), (70, 0)])
+        tag.extend([(0, "SEQEND"), (5, self.handle()), (330, parent), (100, "AcDbEntity"), (8, "0")])
+
+    def solid(self, corners):
+        a, b, c, d = corners
+        quad = [g for i, p in enumerate((a, b, d, c)) for g in self._pt(10+i, p)]
+        self._entity("SOLID", [(100, "AcDbTrace")] + quad)
+
+    def hatch(self, loops):
+        edges = []
+        for i, points in enumerate(loops):
+            edges.extend([(92, 3 if i == 0 else 2), (72, 0), (73, 1), (93, len(points))])
+            for x, y in points:
+                edges.extend([(10, x), (20, y)])
+            edges.append((97, 0))
+        self._entity("HATCH", [(100, "AcDbHatch")] + self._pt(10, (0, 0)) +
+                     [(210, 0), (220, 0), (230, 1), (2, "SOLID"), (70, 1), (71, 0),
+                      (91, len(loops))] + edges + [(75, 0), (76, 1), (98, 0)])
+
     def text(self, p, value, multiline=False):
         # ASCII DXF Unicode escape sequence, as prescribed for AC1015 text.
         encoded = "".join(c if ord(c) < 128 else r"\U+" + f"{ord(c):04X}" for c in value)

@@ -89,9 +89,14 @@ internal sealed class Index<T>
     }
 }
 
-internal sealed record Section(V Center,double Width,double Depth,double Yaw,string Shape,string Id);
+internal sealed record Section(V Center,double Width,double Depth,double Yaw,string Shape,string Id,V[]? Outline=null);
+internal sealed record SolidRegion(string Id,V[] Polygon)
+{
+    public Box Bounds { get; } = Box.Around(Polygon);
+}
 internal sealed record Sweep(V Center,double Radius,V End1,V End2,string Id);
-internal sealed record Label(V At,bool Room,bool Mark,bool Safety,bool Transport,string Id);
+internal sealed record Label(V At,bool Room,bool Mark,bool Safety,bool Transport,string Id,
+    string? Opening=null,double Sill=0,double? Height=null);
 
 internal sealed class Plan
 {
@@ -100,10 +105,15 @@ internal sealed class Plan
     public readonly List<Sweep> Arcs=[];
     public readonly List<Label> Labels=[];
     public readonly List<Box> Devices=[];
+    public readonly Dictionary<Box,V[]> DeviceFootprints=[];
+    public readonly List<Seg> Filled=[];
+    public readonly List<SolidRegion> Obstructions=[];
+    public readonly List<Seg> PeeledStrokes=[];
+    public readonly List<Section> PeeledSections=[];
     public readonly Dictionary<string,int> Loss=[];
     public int Count, InsUnits;
     public void Miss(string reason,int count=1) => Loss[reason]=Loss.GetValueOrDefault(reason)+count;
     public Box Extents => Box.Around(Edges.SelectMany(s=>new[]{s.A,s.B})
         .Concat(Sections.Select(s=>s.Center)).Concat(Labels.Select(t=>t.At))
-        .Concat(Devices.SelectMany(s=>new[]{s.Min,s.Max})));
+        .Concat(Devices.SelectMany(s=>new[]{s.Min,s.Max})).Concat(Filled.SelectMany(e=>new[]{e.A,e.B})).Concat(Obstructions.SelectMany(e=>new[]{e.Bounds.Min,e.Bounds.Max})));
 }

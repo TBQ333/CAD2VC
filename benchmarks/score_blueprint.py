@@ -19,7 +19,9 @@ FENCE_MM, FENCE_DEG = 75, 3
 POINT_MM, OPENING_WIDTH_MM, YAW_DEG = 100, 50, 5
 SUPPORTED_INSUNITS = frozenset((1, 2, 4, 5, 6, 7, 10, 13, 14))
 LOCAL_RED_CODES = frozenset(("AMBIGUOUS_GEOMETRY", "UNLABELED_CLOSED_FACE",
-                             "UNCERTAIN_FENCE_HOST", "UNRESOLVED_LOCAL_OPENING"))
+                             "UNCERTAIN_FENCE_HOST", "UNRESOLVED_LOCAL_OPENING",
+                             "AMBIGUOUS_MULTI_RAIL", "OPENING_BELOW_MINIMUM",
+                             "NARROW_OPENING", "OPENING_OBSTRUCTED", "OPENING_EVIDENCE_CONFLICT"))
 # No sparse performance claims are made when the signed comparison is too dense.
 PAIR_LIMIT = 2_000_000
 
@@ -193,6 +195,10 @@ def _assert_committed_provenance(blueprint, groups, expected_calibration):
             if host["status"] not in COMMITTED:
                 raise ValidationError("committed opening refers to a preview or unresolved host")
             owner = host.get("groupId")
+            if row.get("peerHostId") is not None:
+                peer = placements[row["peerHostId"]]
+                if peer["status"] not in COMMITTED or peer.get("groupId") not in committed_groups:
+                    raise ValidationError("committed opening refers to a preview or unresolved peer host")
         if owner not in committed_groups:
             raise ValidationError("committed placement refers to a preview or unresolved group")
         refs = row.get("sourceIds")
@@ -263,6 +269,10 @@ def validate(blueprint, schema, *, source_sha=None, source_label=None, artifact_
             raise ValidationError("opening has absent/nonstructural host")
         if hole["kind"] == "safety_gate" and kind != "fences":
             raise ValidationError("safety gate must cite a fence host")
+        if hole.get("peerHostId") is not None:
+            peer = hole["peerHostId"]
+            if not isinstance(peer,str) or peer == hole["hostId"] or ids.get(peer) != kind:
+                raise ValidationError("opening has absent, repeated or inconsistent peer host")
     _assert_committed_provenance(blueprint, groups, unit_calibration)
 
 
@@ -399,12 +409,14 @@ def _ratio(a, b):
     return None if b == 0 else a/b
 
 
-def _properties(kind, pred, truth):
+def _properties(kind, pred, truth, associated=None):
     errors = []
     angle_bad = False
-    if kind == "walls" and "thicknessMm" in truth:
-        if abs(pred["thicknessMm"] - truth["thicknessMm"]) > WALL_THICKNESS_MAE:
+    if kind == "walls":
+        if "thicknessMm" in truth and abs(pred["thicknessMm"] - truth["thicknessMm"]) > WALL_THICKNESS_MAE:
             errors.append("wallThickness")
+        if "sourceKind" in truth and truth["sourceKind"] != pred["sourceKind"]:
+            errors.append("wallSourceKind")
     elif kind == "columns":
         if pred["shape"] != truth.get("shape", pred["shape"]):
             errors.append("columnShape")
@@ -426,8 +438,31 @@ def _properties(kind, pred, truth):
             errors.append("openingType")
         if abs(pred["clearWidthMm"] - truth.get("clearWidthMm", pred["clearWidthMm"])) > OPENING_WIDTH_MM:
             errors.append("openingWidth")
-        if "sillHeightMm" in truth and abs(pred["sillHeightMm"] - truth["sillHeightMm"]) > 30:
+        if "widthCeilingMm" in truth and pred["clearWidthMm"] - truth["widthCeilingMm"] > .01:
+            errors.append("overclaimedNetOpeningWidth")
+        if "grossWidthMm" in truth and (not _number(pred.get("grossWidthMm")) or
+                abs(pred["grossWidthMm"] - truth["grossWidthMm"]) > 10):
+            errors.append("openingGrossWidthUnproved")
+        if "clearWidthLowerBoundMm" in pred and (not _number(pred["clearWidthLowerBoundMm"]) or
+                abs(pred["clearWidthMm"] - pred["clearWidthLowerBoundMm"]) > .01):
+            errors.append("inconsistentNetOpeningBound")
+        if "physicalHostIds" in truth:
+            observed = [pred["hostId"]]
+            if pred.get("peerHostId") is not None:
+                observed.append(pred["peerHostId"])
+            if associated is None or {associated.get(h) for h in observed} != set(truth["physicalHostIds"]):
+                errors.append("wrongPhysicalOpeningHost")
+        if "sillHeightMm" in truth and abs(pred["sillHeightMm"] - truth["sillHeightMm"]) > 5:
             errors.append("openingSill")
+        if truth.get("axisRequired"):
+            axis = pred.get("axisMm")
+            if (not isinstance(axis, (list, tuple)) or len(axis) != 2 or not all(_number(x) for x in axis)
+                    or abs(math.hypot(*axis) - 1) > .01):
+                errors.append("openingAxisUnproved")
+            else:
+                target = truth["axisMm"]
+                angle_bad = _angle(math.degrees(math.atan2(axis[1],axis[0])),
+                    math.degrees(math.atan2(target[1],target[0])), 180) > YAW_DEG
         if "yawDeg" in truth:
             if "yawDeg" not in pred:
                 errors.append("orientationNotReported")
@@ -599,7 +634,7 @@ def _check_truth(t):
             if "axisMm" in row and abs(math.hypot(*pt(row, "axisMm")) - 1) > 1e-9:
                 raise ValidationError("authored opening axis must be a unit vector")
             for dim in ("sizeMm", "yawDeg", "widthMm", "depthMm", "thicknessMm",
-                        "clearWidthMm", "sillHeightMm"):
+                        "clearWidthMm", "sillHeightMm", "grossWidthMm", "widthCeilingMm"):
                 if dim in row:
                     v = row[dim] if dim == "sizeMm" else (row[dim],)
                     if len(v) != (3 if dim == "sizeMm" else 1) or not all(_number(x) for x in v):
@@ -609,6 +644,17 @@ def _check_truth(t):
     if any(len(pair) != 2 or any(x not in ix or ix[x] == "negative" for x in pair)
            for pair in t.get("permittedContacts", ())):
         raise ValidationError("undocumented or dangling permitted contact")
+    for row in t["openings"]:
+        if "physicalHostIds" in row and (not row["physicalHostIds"] or
+                len(set(row["physicalHostIds"])) != len(row["physicalHostIds"]) or
+                any(ix.get(host) not in ("walls", "fences") for host in row["physicalHostIds"])):
+            raise ValidationError("authored opening contains missing or invalid physical host identifiers")
+        if "postAnchorsMm" in row:
+            points = row["postAnchorsMm"]
+            if not isinstance(points, list) or len(points) != 2:
+                raise ValidationError("authored gate requires exactly two distinct physical post anchors")
+            if math.dist(*(pt({"pos": p}, "pos") for p in points)) <= 100:
+                raise ValidationError("authored gate post anchors are degenerate")
 
 
 def score(blueprint, truth, schema, *, source_label=None, artifact_root=None):
@@ -630,7 +676,9 @@ def _score_lane(by_kind, truth):
     negative_total, negative_pairs = Counter(), []
     missed_tight, total_tight, negative_work = 0, 0, 0
     deferred_unknowns = []
-    for cls in truth["classes"]:
+    # A valid opening can cite only a geometrically associated wall or fence in the
+    # same drawing. Score its potential hosts first regardless of label file ordering.
+    for cls in (c for c in ROOMS if c in truth["classes"]):
         predicted = sorted(by_kind[cls], key=lambda x: x["id"])
         expected = sorted(truth[cls], key=lambda x: x["id"])
         assignments = _matching(cls, predicted, expected)
@@ -643,7 +691,7 @@ def _score_lane(by_kind, truth):
             reverse[p["id"]] = t["id"]
             if cls == "walls" and "thicknessMm" in t:
                 thick.append(abs(p["thicknessMm"] - t["thicknessMm"]))
-            errors, bad = _properties(cls, p, t)
+            errors, bad = _properties(cls, p, t, reverse)
             if bad:
                 facing.append(p["id"])
             if errors:

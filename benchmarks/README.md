@@ -24,6 +24,48 @@ measured synthetic hard error or missing evidence. Without that flag the output 
 exploratory diagnostic receipt, not a gate. Runtime, failures and warnings are not folded
 into accuracy. The watchdog is administrative, not a user-facing seconds target.
 
+## Wave 2 structural gate (CAD2VC-002)
+
+    py -3.11 benchmarks/run_phase0.py --wave 2 --run-name structure-wave2 --engine engine/bin/Release/net8.0/CAD2VC.dll --enforce-synthetic
+
+This mode preserves the six Wave 1 drawings and their label files byte-for-byte. It adds
+five independently authored drawings: segmented wide lightweight/legacy polylines,
+SOLID and HATCH versus ambiguous tracks; nonorthogonal mixed-shape column grid versus
+rack feet; eight opening families with narrow and locally obstructed lookalikes; two
+nested, oblique conveyor/rail islands with an independent fence-post check; and a single
+layer-0/ByLayer drawing combining a proven wall, annotated room and false wall targets.
+
+The committed denominator contains only the independently declared high-evidence truth.
+An unsupported high-evidence miss is still a miss, while a correctly retained preview
+is never counted as committed. Promoting a signed preview-only item is an error.
+Each opening must match its physical host plus the other independently labelled jamb
+host, axis, authored span and conservative clear width; any net overclaim fails.
+Only windows have a positive sill, tested with an explicit 920 mm marker. Each safety gate
+must keep both surveyed end posts without a duplicate ordinary corner post. The two
+immutable Wave 1 gate labels used the 940 mm center-to-center dimension. Wave 2's
+source-pinned scoring overlay separately verifies 940 mm gross and 810 mm conservative
+net (940 minus two physical 65 mm intrusions); it does not rewrite old labels or reports.
+Neither dimension, including a passed planar floor, certifies a real-world safety clearance.
+
+The report retains the original six control corpus separately from the five additional
+cases, reports both verified and review badges per drawing, and requires all eight
+opening families in passing cases. A 3D clearance or penetrations total continues to be
+unassessed. For authorized, independently annotated Wave 2 drawings, set each truth
+row's verification policy explicitly and record host IDs, net/ceiling and gross width,
+sill, and a unit-vector axis on the opening rows. A real gate may additionally specify
+the two post anchors where they are physically measured. Missing real/AI/legacy data do
+not earn a badge or a comparison result.
+
+Four further clearance regressions have their own report cohort: a compact 240×200 mm
+obstruction at the center of a safety gate, the same spot blocked by a 240×900 mm
+structural SOLID, a separately identified 100×800 mm perpendicular wall crossing a door
+gap, and an explicitly drawn 200-mm-wide jamb. The longest uninterrupted measured plan
+intervals are 465, 465, 600 and 1,200 mm respectively. The first three cannot be simply
+reported as a walk-through aperture; the last may be faithfully reduced to its continuous
+subspan or refused with a scoped diagnosis. A safe optional residual is reported separately,
+not added to the fixed-corpus correct-placement counts. None of these synthetic floor values
+is a claim of statutory or certified safety clearance.
+
 ## What gets scored
 
 - The classifier sees the raw DXF only. The five original DXFs and independent labels are

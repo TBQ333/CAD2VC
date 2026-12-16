@@ -15,12 +15,19 @@ internal sealed class Result(Plan plan)
     public sealed record Wall(string Id,string GroupId,Seg Edge,string SourceKind,string[] Sources,string Status=Preview);
     public sealed record Column(string Id,string GroupId,Section Shape,string Status=Preview,bool Embedded=false);
     public sealed record Fence(string Id,string GroupId,Seg Edge,bool First,bool Last,string Island,string Status=Preview);
-    public sealed record Opening(string Id,string HostId,string Kind,V Center,double Width,string[] Sources,string Status=Preview);
+    public sealed record Opening(string Id,string HostId,string Kind,V Center,double Width,string[] Sources,string Status=Preview,double Gross=0,double Sill=0,double? Height=null,V Axis=default,string? Peer=null);
     public sealed record Issue(string Id,string Code,V Position,string? GroupId,string Severity,string? Detail);
     public void Warn(string code,V point,string? group=null,string severity="RED",string? detail=null)
     {
         if(Issues.Count<4096) Issues.Add(new($"I{Issues.Count+1}",code,point,group,severity,detail));
         else Source.Miss("ISSUE_LIMIT");
+    }
+    public void Local(string detail,V point,string kind="wall_partition")
+    {
+        string group=GroupId;
+        if(Groups.Count>=8192) {Source.Miss("GROUP_LIMIT");return;}
+        Groups.Add(new(group,kind,"需复核",0,[detail],point,Red));
+        Warn("AMBIGUOUS_GEOMETRY",point,group,detail:detail);
     }
     public string GroupId => $"G{Groups.Count+1}";
 }
@@ -31,9 +38,12 @@ internal sealed partial class Spatial(Plan plan)
     readonly HashSet<string> muted=[];
     readonly List<Section> posts=[];
     readonly List<Box> islands=[];
+    readonly Dictionary<Box,V[]> islandHull=new(plan.DeviceFootprints);
     readonly List<Seg> bridges=[];
     readonly HashSet<string> structural=[];
     readonly HashSet<string> fenceSource=[];
+    Clearance? clearanceIndex;
+    Clearance Physical => clearanceIndex??=new(plan);
     readonly Index<Label> words=new(plan.Labels,s=>new(s.At,s.At));
     readonly Index<Sweep>[] arcPoints=[new(plan.Arcs,s=>Box.Of(s.Center,s.Center)),
         new(plan.Arcs,s=>Box.Of(s.End1,s.End1)),new(plan.Arcs,s=>Box.Of(s.End2,s.End2))];
@@ -64,11 +74,16 @@ internal sealed partial class Spatial(Plan plan)
         EmbeddedColumns();
         ResolveRightAngles();
         Gaps();
+        Promote();
         return r;
     }
 
     static bool SameFamily(Section a,Section b) =>
         a.Shape==b.Shape && Math.Abs(a.Width-b.Width)<=5 && Math.Abs(a.Depth-b.Depth)<=5;
+
+    static bool ScaledFamily(Section a,Section b) =>
+        Math.Max(a.Width,b.Width)<=1.5*Math.Min(a.Width,b.Width) &&
+        Math.Max(a.Depth,b.Depth)<=1.5*Math.Min(a.Depth,b.Depth);
 
     void Columns()
     {
@@ -86,9 +101,9 @@ internal sealed partial class Spatial(Plan plan)
         foreach(var s in candidates)
         {
             if(rejected.Contains(s)) continue;
-            bool Hit(V p)=>ix.Query(Box.Of(p,p).Grow(45)).Any(t=>!rejected.Contains(t)&&SameFamily(t,s)&&t.Center.Distance(p)<=45);
+            bool Hit(V p)=>ix.Query(Box.Of(p,p).Grow(45)).Any(t=>!rejected.Contains(t)&&ScaledFamily(t,s)&&t.Center.Distance(p)<=45);
             var nearest=ix.Query(Box.Of(s.Center,s.Center).Grow(35000))
-                .Where(t=>t!=s && !rejected.Contains(t)&&SameFamily(s,t)).Take(1025).ToArray();
+                .Where(t=>t!=s && !rejected.Contains(t)&&ScaledFamily(s,t)).Take(1025).ToArray();
             if(nearest.Length>1024) { plan.Miss("GRID_HOTSPOT"); continue; }
             var axes=nearest.Select(t=>t.Center-s.Center).OrderBy(v=>v.Length).Take(14).ToArray();
             // Deterministic lattice hypotheses: two independent axes, a cell
@@ -130,7 +145,7 @@ internal sealed partial class Spatial(Plan plan)
             {
                 var cur=batch[k];
                 foreach(var t in ix.Query(Box.Of(cur.Center,cur.Center).Grow(35000)))
-                    if(SameFamily(cur,t)&&cur.Center.Distance(t.Center)<=35000&&remaining.Remove(t)) batch.Add(t);
+                    if(ScaledFamily(cur,t)&&cur.Center.Distance(t.Center)<=35000&&remaining.Remove(t)) batch.Add(t);
             }
             if(batch.Count<4) continue;
             string id=r.GroupId;
@@ -163,6 +178,7 @@ internal sealed partial class Spatial(Plan plan)
             var box=Box.Around(component.SelectMany(e=>new[]{e.A,e.B}));
             if(Math.Min(box.Size.X,box.Size.Y)<250) continue;
             islands.Add(box);
+            islandHull[box]=Hull.Of(component.SelectMany(e=>new[]{e.A,e.B}));
             foreach(var s in component) muted.Add(s.Id);
         }
     }
