@@ -1,0 +1,56 @@
+namespace Cad2Vc;
+
+// Local coordinates retain the metric scale of the INSERT. Transform the
+// actual WCS vertices back onto its signed axes; the offset is not the
+// INSERT anchor (the definition may have a non-zero base point).
+internal sealed record EquipmentOccurrence(string Path, ulong Definition, string Name,
+    V Center, V Size, double Angle, bool Mirrored, Seg[] Profile, bool Exact)
+{
+    public static EquipmentOccurrence? Create(string path, ulong blockHandle, string? blockName,
+        V origin,V x,V y,List<Seg> edges,List<Section> sections,bool hasOtherGeometry)
+    {
+        if (edges.Count + sections.Count*4 < 4 || edges.Count>5000 || sections.Count>512
+            || x.Length<1e-10 || y.Length<1e-10 || !origin.Valid) return null;
+        V u=x.Unit, v=u.Left;
+        bool mirrored=x.Cross(y)<0;
+        if(mirrored) v=v*(-1);
+        bool exact=!hasOtherGeometry && Math.Abs(u.Dot(y.Unit))<1e-8;
+        V Local(V p)=>new((p-origin).Dot(u),(p-origin).Dot(v));
+        List<Seg> profile=[];
+        foreach(var e in edges)
+        {
+            if(e.Width!=0) exact=false;
+            profile.Add(new(Local(e.A),Local(e.B),e.Id));
+        }
+        foreach(var s in sections)
+        {
+            if(s.Shape!="rect") return null;
+            var a=V.Polar(s.Yaw*Math.PI/180);
+            V i=a*(s.Width*.5), j=a.Left*(s.Depth*.5);
+            V[] corners=[s.Center-i-j,s.Center+i-j,s.Center+i+j,s.Center-i+j];
+            for(int k=0;k<4;k++) profile.Add(new(Local(corners[k]),Local(corners[(k+1)%4]),s.Id));
+        }
+        var bounds=Box.Around(profile.SelectMany(s=>new[]{s.A,s.B}));
+        V size=bounds.Size;
+        if(!size.Valid || Math.Min(size.X,size.Y)<150 || Math.Max(size.X,size.Y)>30000) return null;
+        var center=origin+u*bounds.Mid.X+v*bounds.Mid.Y;
+        if(!center.Valid) return null;
+        return new(path,blockHandle,blockName??"",center,size,u.Angle*180/Math.PI,mirrored,
+            profile.Select(s=>new Seg(s.A-bounds.Mid,s.B-bounds.Mid,s.Id)).ToArray(),exact);
+    }
+}
+
+internal sealed record EquipmentPlacement(string Id,string GroupId,string Status,string Category,
+    V Center,double Yaw,double Width,double Depth,double Height,double Elevation,string? Catalog,
+    string Family,bool Mirrored,string SourceId,double Score,double Margin,string Reason,
+    double[]? OriginToCenterMm)
+{
+    public object Json()=>new
+    {
+        id=Id,groupId=GroupId,status=Status,category=Category,centerMm=Center.XY,
+        yawDeg=Yaw,sizeMm=new[]{Width,Depth,Height},elevationMm=Elevation,
+        vcCatalogHint=Status=="VERIFIED"?Catalog:null,blockFamily=Family,mirrored=Mirrored,
+        sourceIds=new[]{SourceId},matchScore=Score,matchMargin=Margin,matchReason=Reason,
+        catalogOriginToCenterMm=OriginToCenterMm
+    };
+}

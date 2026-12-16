@@ -18,6 +18,9 @@ class Dxf:
         self.units = units
         self.serial = 0x100
         self.blocks = {"*Model_Space": [], "*Paper_Space": []}
+        self.block_bases = {}
+        self.block_external_refs = {}
+        self.omit_root_dictionary = False
         self.where = "*Model_Space"
         self.model_h = self.handle()
         self.paper_h = self.handle()
@@ -35,16 +38,25 @@ class Dxf:
         self.blocks[self.where].extend([(0, kind), (5, self.handle()),
             (330, self.record[self.where]), (100, "AcDbEntity"), (8, "0")] + payload)
 
-    def add_block(self, name, draw):
+    def add_block(self, name, draw, *, base=(0, 0)):
         prior = self.where
         self.record[name] = self.handle()
         self.blocks[name] = []
+        self.block_bases[name] = base
         self.where = name
         draw()
         self.where = prior
 
     def line(self, a, b):
         self._entity("LINE", [(100, "AcDbLine")] + self._pt(10, a) + self._pt(11, b))
+
+    def line3d(self, a, b):
+        point = lambda code,p: [(code,p[0]),(code+10,p[1]),(code+20,p[2])]
+        self._entity("LINE", [(100, "AcDbLine")] + point(10,a) + point(11,b))
+
+    def external_block(self, name, missing_relative_file):
+        self.add_block(name, lambda: None)
+        self.block_external_refs[name] = missing_relative_file
 
     def circle(self, p, r):
         self._entity("CIRCLE", [(100, "AcDbCircle")] + self._pt(10, p) + [(40, r)])
@@ -107,9 +119,9 @@ class Dxf:
             self._entity("TEXT", [(100, "AcDbText")] + self._pt(10, p)
                          + [(40, 220), (1, encoded), (7, "STANDARD"), (100, "AcDbText"), (73, 0)])
 
-    def insert(self, name, p, yaw=0):
+    def insert(self, name, p, yaw=0, *, scale=(1, 1)):
         self._entity("INSERT", [(100, "AcDbBlockReference"), (2, name)] + self._pt(10, p)
-                     + [(41, 1), (42, 1), (43, 1), (50, yaw)])
+                     + [(41, scale[0]), (42, scale[1]), (43, 1), (50, yaw)])
 
     def save(self, path: Path):
         def table(name, count):
@@ -122,9 +134,10 @@ class Dxf:
 
         def begin_end(name):
             common = [(330, self.record[name]), (100, "AcDbEntity"), (8, "0")]
+            xref = self.block_external_refs.get(name, "")
             return ([(0, "BLOCK"), (5, self.handle())] + common
-                    + [(100, "AcDbBlockBegin"), (2, name), (70, 0)] + self._pt(10, (0, 0))
-                    + [(3, name), (1, "")],
+                    + [(100, "AcDbBlockBegin"), (2, name), (70, 4 if xref else 0)] + self._pt(10, self.block_bases.get(name, (0, 0)))
+                    + [(3, name), (1, xref)],
                     [(0, "ENDBLK"), (5, self.handle())] + common + [(100, "AcDbBlockEnd")])
 
         tabs = []
@@ -166,7 +179,7 @@ class Dxf:
                   (0, "SECTION"), (2, "TABLES")] + tabs + [(0, "ENDSEC"),
                   (0, "SECTION"), (2, "BLOCKS")] + blocks + [(0, "ENDSEC"),
                   (0, "SECTION"), (2, "ENTITIES")] + self.blocks["*Model_Space"] + [
-                  (0, "ENDSEC")] + root_dictionary + [(0, "EOF")]
+                  (0, "ENDSEC")] + ([] if self.omit_root_dictionary else root_dictionary) + [(0, "EOF")]
         data = "".join(f"{k}\n{float(v):.9f}\n" if isinstance(v, float) else f"{k}\n{v}\n"
                        for k, v in fields)
         path.write_bytes(data.encode("ascii"))

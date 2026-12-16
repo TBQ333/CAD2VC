@@ -236,6 +236,8 @@ internal static class Checks
         var island=new Plan();
         island.Obstructions.Add(new("small-polygon",[new(350,-100),new(620,-100),new(620,100),new(350,100)]));
         Assert(new Clearance(island).Blocked(default,new(1,0),65,1175,65),"exact compact SOLID blocks safety gate");
+        count+=Assembly3d.Check();
+        Assert(EquipmentRecognition.Check(),"equipment mapping and offline fallback");
         Console.WriteLine($"PASS total={count}");
         return 0;
     }

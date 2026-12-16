@@ -73,7 +73,7 @@ internal sealed partial class Spatial
             if(j<=i) continue;
             if(++work>1_000_000) {plan.Miss("PLACEMENT_COLLISION_BUDGET");return r.Groups.Select(g=>g.Id).ToHashSet();}
             var other=wall[j];
-            if(!Intersects(p,other.p)) continue;
+            if(!Intersects(p,other.p)||Assembly3dGeometry.Junction(w.Edge,other.w.Edge)) continue;
             if(blocked.Add(w.GroupId)) r.Warn("AMBIGUOUS_GEOMETRY",w.Edge.Mid,w.GroupId,detail:"PLANAR_WALL_OVERLAP");
             if(blocked.Add(other.w.GroupId)) r.Warn("AMBIGUOUS_GEOMETRY",other.w.Edge.Mid,other.w.GroupId,detail:"PLANAR_WALL_OVERLAP");
         }

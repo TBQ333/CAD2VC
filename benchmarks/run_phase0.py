@@ -15,10 +15,15 @@ import sys
 from time import perf_counter
 
 from fixtures import CONTROL_FACTORIES, FACTORIES, synthesize, write_json
-from score_blueprint import PREVIEW, ROOMS, ValidationError, read_json, score
+from score_blueprint import PREVIEW, ROOMS, ValidationError, read_json, score, validate
 from wave2_clearance_fixtures import CLEARANCE_ATTACK_FACTORIES, synthesize_clearance_attacks
 from wave2_fixtures import WAVE2_FACTORIES, synthesize_wave2
 from wave2_score import OPENING_KINDS, labelled_for_wave2, score_wave2
+from wave3_fixtures import (WAVE3_FACTORIES, synthesize_actual_clash_probe, synthesize_wave3,
+                            write_synthetic_catalog)
+from wave3_score import score_wave3
+from wave3_source_fixtures import synthesize_source_probes
+from wave3_source_score import score_source_probe, source_assembly_coherent
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,10 +55,13 @@ def name(s):
     return s
 
 
-def cli_command(engine, drawing, out, svg_dir, alias):
+def cli_command(engine, drawing, out, svg_dir, alias, *, topview_db=None):
     launch = ["dotnet", str(engine)] if engine.suffix.lower() == ".dll" else [str(engine)]
-    return [*launch, "recognize", "--input", str(drawing), "--output", str(out), "--svg-dir",
+    command = [*launch, "recognize", "--input", str(drawing), "--output", str(out), "--svg-dir",
             str(svg_dir), "--source-label", alias]
+    if topview_db is not None:
+        command.extend(["--topview-db",str(topview_db)])
+    return command
 
 
 def _rss_sampler():
@@ -88,7 +96,7 @@ def _rss_sampler():
     return lambda _: None, "unavailable"
 
 
-def run_engine(engine, drawing, out, svg_dir, alias, log, timeout):
+def run_engine(engine, drawing, out, svg_dir, alias, log, timeout, *, topview_db=None):
     sample, method = _rss_sampler()
     svg_dir.mkdir()
     start = perf_counter()
@@ -96,7 +104,7 @@ def run_engine(engine, drawing, out, svg_dir, alias, log, timeout):
     with log.open("xb") as stream:
         # This invokes the exact plugin-facing binary with no shell; the input is read-only
         # by caller contract. Inputs and stdout stay under ignored local directories.
-        proc = subprocess.Popen(cli_command(engine, drawing, out, svg_dir, alias), cwd=ROOT,
+        proc = subprocess.Popen(cli_command(engine, drawing, out, svg_dir, alias, topview_db=topview_db), cwd=ROOT,
             stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         while True:
@@ -190,7 +198,7 @@ def real_inputs(aliases):
         yield alias, drawing[0], child_path(src_root, alias+".labels.json")
 
 
-def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout, wave):
+def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout, wave, catalog=None):
     truth = read_json(labels)
     if truth.get("caseId") != alias:
         raise ValidationError("the label's alias differs from the registered case id")
@@ -204,11 +212,15 @@ def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout, wav
     tracks = {}
     blueprint_path = case_dir / "blueprint.v1.json"
     runtime = run_engine(engine, drawing, blueprint_path, case_dir / "engine-slices",
-                         alias, case_dir / "engine.log", timeout)
+                         alias, case_dir / "engine.log", timeout,
+                         topview_db=catalog if truth.get("requiresTopviewCatalog") else None)
     blueprint = read_json(blueprint_path)
     if blueprint.get("recognitionMode") != "spatial_offline":
         raise ValidationError("mandatory offline Track A did not declare spatial_offline")
-    if wave == 2:
+    if wave == 3:
+        metrics = score_wave3(blueprint,truth,schema,alias=alias,artifact_root=case_dir)
+        grading_truth = labelled_for_wave2(truth)
+    elif wave == 2:
         metrics = score_wave2(blueprint, truth, schema, alias=alias, artifact_root=case_dir)
         grading_truth = labelled_for_wave2(truth)
     else:
@@ -221,6 +233,29 @@ def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout, wav
     overlay_svg(case_dir / "comparison-15m.svg", blueprint, grading_truth)
     tracks["A"] = {"status": "MEASURED", "runtime": runtime, "metrics": metrics,
                    "localComparisonSvg": alias+"/comparison-15m.svg"}
+    if wave==3 and truth.get("intentionalEnvelopeClash"):
+        metrics["wave3Gate"]["intentionalCollisionAssay"].update({
+            "inputDxfSha256":truth["inputSha256"],"rawEngineBlueprintSha256":sha256(blueprint_path),
+            "invocation":"unmodified recognition CLI output"})
+    elif wave==3 and truth.get("requiresTopviewCatalog"):
+        fallbacks=[]
+        for mode in ("unset","missing"):
+            options_dir=case_dir/("catalog-fallback-"+mode)
+            options_dir.mkdir()
+            output=options_dir/"blueprint.v1.json"
+            absent=options_dir/"does-not-exist.sqlite"
+            seconds=run_engine(engine,drawing,output,options_dir/"engine-slices",alias,
+                               options_dir/"engine.log",timeout,topview_db=absent if mode=="missing" else None)
+            got=read_json(output)
+            validate(got,schema,source_sha=truth["inputSha256"],source_label=alias,artifact_root=options_dir)
+            source_assembly_coherent(got)
+            verified=[r["id"] for r in got["equipment"] if r["status"] in ("VERIFIED","USER_CONFIRMED")]
+            fallbacks.append({"mode":mode,"runtime":seconds,"falseVerifiedEquipment":verified,
+                              "success":not verified and not absent.exists()
+                              and got["recognitionMode"]=="spatial_offline"})
+        metrics["wave3Gate"]["offlineDbFallbacks"]=fallbacks
+        if not all(r["success"] for r in fallbacks):
+            metrics["wave3Gate"]["badge"]="BLOCK"
     if sha256(drawing) != truth["inputSha256"].lower():
         raise ValidationError("drawing changed while being read; discard the result")
     for track in ("AB", "LEGACY"):
@@ -249,18 +284,38 @@ def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout, wav
     return {"caseId": alias, "datasetKind": truth["datasetKind"], "tracks": tracks}
 
 
+def _source_negative(drawing,labels,out,engine,schema,timeout):
+    raw=read_json(labels)
+    alias=drawing.stem
+    digest=sha256(drawing)
+    if raw["caseId"]!=alias or digest!=raw["inputSha256"]:
+        raise ValidationError("source probe is not pinned to independently authored input")
+    case_dir=child_path(out,alias)
+    case_dir.mkdir()
+    blue=case_dir/"blueprint.v1.json"
+    runtime=run_engine(engine,drawing,blue,case_dir/"engine-slices",alias,case_dir/"engine.log",timeout)
+    actual=read_json(blue)
+    graded=score_source_probe(actual,raw,schema,alias=alias,artifact_root=case_dir)
+    overlay_svg(case_dir/"comparison-15m.svg",actual,raw)
+    if sha256(drawing)!=digest:
+        raise ValidationError("raw source probe drawing changed during the assessment")
+    return {"caseId":alias,"runtime":runtime,"rawSourceSha256":digest,
+            "rawEngineBlueprintSha256":sha256(blue),**graded}
+
+
 def summarize(cases):
     answer = {}
     for lane in ("committed", "includingPreview"):
         totals, hard, complete = Counter(), Counter(), 0
         geometry_counts = {c: Counter() for c in ROOMS}
-        thick, tight_expected, tight_missed = [], 0, 0
+        thick, tight_expected, tight_missed, measured_3d = [], 0, 0, 0
         for item in cases:
             if item.get("tracks", {}).get("A", {}).get("status") != "MEASURED":
                 continue
             complete += 1
             stats = item["tracks"]["A"]["metrics"][lane]
             totals.update({k:v for k,v in stats["totals"].items() if v is not None})
+            measured_3d+=stats["totals"]["clashCount3D"] is not None
             hard.update(stats["hardNegatives"]["falsePredictionCounts"])
             tight_expected += stats["hardNegatives"]["tightFenceTruthCount"]
             tight_missed += stats["hardNegatives"]["tightFenceMisses"]
@@ -279,7 +334,8 @@ def summarize(cases):
                             "wrongPlacements": totals["wrongPlacementCount"],
                             "wrongOrientations": totals["wrongOrientationCount"],
                             "missingKeyStructures": totals["criticalMissingCount"],
-                            "threeDimensionalClashes": None},
+                            "threeDimensionalClashes": totals["clashCount3D"] if complete and measured_3d==complete else None},
+                        "threeDimensionalMeasuredCaseCount":measured_3d,
                         "planarOverlapCount": totals["planarOverlapCount"],
                         "inlineObstructionCount": totals["inlineObstructionCount"],
                         "duplicateFenceSpanCount": totals["duplicateFenceSpanCount"],
@@ -300,8 +356,8 @@ def main(argv=None):
     p.add_argument("--timeout", type=float, default=1800, help="watchdog, NOT a placement or release SLA")
     p.add_argument("--enforce-synthetic", action="store_true",
                    help="exit 2 when a strict authored synthetic fixture check does not pass")
-    p.add_argument("--wave", type=int, choices=(1, 2), default=1,
-                   help="1 preserves the Phase 0 six-fixture contract; 2 adds high-evidence placement gates")
+    p.add_argument("--wave", type=int, choices=(1, 2, 3), default=1,
+                   help="1/2 keep earlier gates; 3 adds catalog and measured parameter-envelope evidence")
     args = p.parse_args(argv)
     try:
         run = child_path(BENCH_DIR/"out", name(args.run_name))
@@ -319,11 +375,19 @@ def main(argv=None):
         schema = read_json(ROOT/"schemas"/"blueprint.v1.schema.json")
         run.mkdir(parents=True, exist_ok=False)
         synthetic = synthesize(run/"fixtures")
-        if args.wave == 2:
+        if args.wave >= 2:
             synthetic.extend(synthesize_wave2(run/"fixtures"))
             synthetic.extend(synthesize_clearance_attacks(run/"fixtures"))
+        catalog,catalog_sha,adversarial_dxf,source_probes = None,None,None,[]
+        if args.wave == 3:
+            synthetic.extend(synthesize_wave3(run/"fixtures"))
+            catalog=write_synthetic_catalog(run/"synthetic-topview.sqlite")
+            catalog_sha=sha256(catalog)
+            adversarial_dxf=synthesize_actual_clash_probe(run/"fixtures")
+            source_probes=synthesize_source_probes(run/"fixtures")
         if args.generate_only:
-            print(f"FIXTURES_GENERATED {len(synthetic)} path={run.relative_to(ROOT).as_posix()}")
+            print(f"FIXTURES_GENERATED {len(synthetic)+(adversarial_dxf is not None)+len(source_probes)} "
+                  f"path={run.relative_to(ROOT).as_posix()}")
             return 0
         cases = []
         real = list(real_inputs(args.real))
@@ -332,7 +396,7 @@ def main(argv=None):
             raise ValidationError("duplicate registered case alias")
         for alias, drawing, truth in registered:
             try:
-                cases.append(_one(alias, drawing, truth, run, engine, compare, schema, args.timeout, args.wave))
+                cases.append(_one(alias,drawing,truth,run,engine,compare,schema,args.timeout,args.wave,catalog))
             except (OSError, ValueError) as exc:
                 # Exceptions can carry local paths; only private ignored logs record full details.
                 with (run/"errors.local.log").open("a", encoding="utf-8") as log:
@@ -341,10 +405,36 @@ def main(argv=None):
         synth_results = cases[:len(synthetic)]
         summary = summarize(synth_results)
         notes = []
+        negative_collision=None
+        source_safety=[]
+        if adversarial_dxf:
+            drawing,labels=adversarial_dxf
+            found=drawing.stem
+            try:
+                neg=_one(found,drawing,labels,run,engine,compare,schema,args.timeout,args.wave,catalog)
+                negative_collision=neg["tracks"]["A"]["metrics"]["wave3Gate"]["intentionalCollisionAssay"]
+                if negative_collision["negativeSafetyGate"]!="PASS":
+                    notes.append("WAVE3_ACTUAL_COLLISION_NEGATIVE_FAILED_EXPECTED_PAIR_OR_LOCK")
+            except (OSError,ValueError) as exc:
+                with (run/"errors.local.log").open("a",encoding="utf-8") as log:
+                    print(f"{found}: {exc}",file=log)
+                negative_collision={"negativeSafetyGate":"NOT_ASSESSED"}
+                notes.append("WAVE3_ACTUAL_COLLISION_NEGATIVE_EXECUTION_BLOCK")
+        for drawing,labels in source_probes:
+            try:
+                item=_source_negative(drawing,labels,run,engine,schema,args.timeout)
+            except (OSError,ValueError) as exc:
+                with (run/"errors.local.log").open("a",encoding="utf-8") as log:
+                    print(f"{drawing.stem}: {exc}",file=log)
+                item={"caseId":drawing.stem,"badge":"NOT_ASSESSED","reason":type(exc).__name__}
+            source_safety.append(item)
+            if item["badge"]!="PASS":
+                notes.append(f"WAVE3_SOURCE_OR_CONFIDENCE_HOLD_FAILED:{drawing.stem}")
         preview = summary["includingPreview"]
         committed = summary["committed"]
         controls_and_wave2 = len(FACTORIES)+len(WAVE2_FACTORIES)
-        expected_cases = (controls_and_wave2+len(CLEARANCE_ATTACK_FACTORIES) if args.wave == 2 else len(FACTORIES))
+        earlier=controls_and_wave2+len(CLEARANCE_ATTACK_FACTORIES)
+        expected_cases=(earlier+len(WAVE3_FACTORIES) if args.wave==3 else earlier if args.wave==2 else len(FACTORIES))
         if preview["measuredCaseCount"] != expected_cases:
             notes.append("SYNTHETIC_CASE_EXECUTION_OR_CONTRACT_BLOCK")
         if preview["fiveCoreCounts"]["wrongPlacements"]:
@@ -361,7 +451,7 @@ def main(argv=None):
         if mae is None or mae > 20:
             notes.append("WALL_THICKNESS_EVIDENCE_OR_MAE_BLOCK")
         opening_kind_evidence = None
-        if args.wave == 2:
+        if args.wave >= 2:
             kinds = set()
             for item in synth_results:
                 a = item.get("tracks",{}).get("A",{})
@@ -372,6 +462,8 @@ def main(argv=None):
                     notes.append(f"WAVE2_CASE_PLACEMENT_BLOCK:{item['caseId']}")
                 else:
                     kinds.update(gates["declaredOpeningKinds"])
+                if args.wave==3 and a["metrics"]["wave3Gate"]["badge"]!="PASS":
+                    notes.append(f"WAVE3_CASE_ASSEMBLY_OR_CATALOG_BLOCK:{item['caseId']}")
             opening_kind_evidence = {"verifiedKindsInCompleteCases":sorted(kinds),
                                      "missingKinds":sorted(OPENING_KINDS-kinds)}
             if OPENING_KINDS-kinds:
@@ -381,19 +473,31 @@ def main(argv=None):
                 notes.append("WAVE2_VERIFIED_WALL_THICKNESS_EVIDENCE_OR_MAE_BLOCK")
         release = ["NOT_ASSESSED_3D", "OFFLINE_NETWORK_DENIAL_NOT_ENFORCED_BY_RUNNER",
                    "HOST_NOT_TESTED"]
+        if args.wave==3:
+            release[0]="PARAMETER_ENVELOPES_INDEPENDENTLY_MEASURED_VC_NATIVE_MESH_NOT_ASSESSED"
+            if (preview["fiveCoreCounts"]["threeDimensionalClashes"]!=0 or
+                    committed["fiveCoreCounts"]["threeDimensionalClashes"]!=0):
+                notes.append("WAVE3_COLLISION_OR_MISSING_MEASUREMENT_BLOCK")
         if not real:
             release.append("NO_APPROVED_REAL_GROUND_TRUTH_RUN")
         if any(r.get("status") == "FAILED_NO_METRICS" for r in cases[len(synthetic):]):
             release.append("REAL_COMPARISON_FAILED")
         if sha256(engine) != pinned_engine_digest:
             raise ValidationError("engine binary changed during the comparison, do not use these results")
-        write_json(run/"report.json", {"benchmarkVersion": ("cad2vc.wave2.v1" if args.wave == 2 else "cad2vc.phase0.v1"),
+        if catalog and (sha256(catalog)!=catalog_sha or any(catalog.with_name(catalog.name+suffix).exists()
+                          for suffix in ("-wal","-shm","-journal"))):
+            raise ValidationError("recognizer modified the read-only synthetic SQLite fixture")
+        write_json(run/"report.json", {"benchmarkVersion": (f"cad2vc.wave{args.wave}.v1" if args.wave>=2 else "cad2vc.phase0.v1"),
             "engineSha256":pinned_engine_digest, "syntheticSummary":summary,
+            "syntheticTopviewDbSha256":catalog_sha,
             "originalFiveControlSummary":summarize(synth_results[:len(CONTROL_FACTORIES)]),
             "adversarialNewFixtureSummary":summarize(synth_results[len(CONTROL_FACTORIES):len(FACTORIES)]),
             "originalSixWave1CorpusSummary":summarize(synth_results[:len(FACTORIES)]),
-            "wave2OnlySummary":summarize(synth_results[len(FACTORIES):controls_and_wave2]) if args.wave == 2 else None,
-            "wave2ClearanceRegressionSummary":summarize(synth_results[controls_and_wave2:]) if args.wave == 2 else None,
+            "wave2OnlySummary":summarize(synth_results[len(FACTORIES):controls_and_wave2]) if args.wave>=2 else None,
+            "wave2ClearanceRegressionSummary":summarize(synth_results[controls_and_wave2:earlier]) if args.wave>=2 else None,
+            "wave3OnlySummary":summarize(synth_results[earlier:]) if args.wave==3 else None,
+            "wave3ActualCollisionNegative":negative_collision,
+            "wave3SourceAndConfidenceNegatives":source_safety,
             "wave2OpeningFamilies":opening_kind_evidence,
             "realSummary":summarize(cases[len(synthetic):]) if real else None,
             "cases":cases, "strictSyntheticGate":"PASS" if not notes else "BLOCK",

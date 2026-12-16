@@ -17,7 +17,7 @@ internal static class Program
             Dictionary<string,string> options=[];
             for(int i=1;i<args.Length;i+=2)
             {
-                if(args[i] is not ("--input" or "--output" or "--svg-dir" or "--source-label")) throw new ArgumentException();
+                if(args[i] is not ("--input" or "--output" or "--svg-dir" or "--source-label" or "--topview-db")) throw new ArgumentException();
                 options.Add(args[i],args[i+1]);
             }
             string input=Path.GetFullPath(options["--input"]);
@@ -35,8 +35,12 @@ internal static class Program
                 ArtifactPaths.NoLinks(svg);
             }
             var timer=Stopwatch.StartNew();
-            var (plan,sha)=Decode.FilePlan(input);
+            string? topview=options.GetValueOrDefault("--topview-db");
+            var (plan,sha)=Decode.FilePlan(input,topview!=null);
             var result=new Spatial(plan).Run();
+            EquipmentRecognition.Run(result,topview,plan.Loss.Count==0&&
+                !result.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null));
+            var assembly=new Assembly3d(result).Run();
             var bounds=plan.Extents;
             foreach(var (code,n) in plan.Loss) result.Warn(code,bounds.Mid,null,"RED",$"Count: {n}");
             if(result.Groups.Count==0) result.Warn("NO_STRUCTURAL_EVIDENCE",bounds.Mid);
@@ -54,7 +58,7 @@ internal static class Program
                     slices[key]=relative;
                 }
             }
-            object obj=Contract(result,sha,label,timer.Elapsed.TotalMilliseconds,slices);
+            object obj=Contract(result,sha,label,timer.Elapsed.TotalMilliseconds,slices,assembly);
             Atomic(output,JsonSerializer.SerializeToUtf8Bytes(obj));
             Console.WriteLine($"spatial_offline walls={result.Walls.Count} columns={result.Columns.Count} fences={result.Fences.Count} openings={result.Openings.Count} elapsedMs={timer.ElapsedMilliseconds} peakWorkingSet={Process.GetCurrentProcess().PeakWorkingSet64}");
             return 0;
@@ -62,7 +66,7 @@ internal static class Program
         catch(Exception ex)
         {
             // External files and reader errors can include raw drawing paths.
-            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] | selftest");
+            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] [--topview-db file] | selftest");
             return 2;
         }
     }
@@ -79,17 +83,17 @@ internal static class Program
         finally { if(File.Exists(tmp)) File.Delete(tmp); }
     }
 
-    static object Contract(Result r,string sha,string alias,double ms,Dictionary<string,string> paths)
+    static object Contract(Result r,string sha,string alias,double ms,Dictionary<string,string> paths,object assembly)
     {
         var p=r.Source;
         var b=p.Extents;
         return new
         {
-            schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.2.0",units="mm",
+            schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.3.0",units="mm",
             source=new { fileName=alias,sha256=sha,entityCount=p.Count,elapsedMs=ms,insUnits=p.InsUnits,
                 boundsMm=new[]{b.Min.X,b.Min.Y,b.Max.X,b.Max.Y},coverage=p.Loss.Count==0?"COMPLETE":"PARTIAL",
                 lossCounts=p.Loss,modelSpaceOnly=true, deviceIslands=p.Devices.Count },
-            placement3D="NOT_ASSESSED",requiresReview=true,
+            placement3D="BLUEPRINT_PARAMETER_ENVELOPES",requiresReview=true,assembly3d=assembly,
             groups=r.Groups.Select(g=>new{id=g.Id,kind=g.Kind,label=g.Label,status=g.Status,memberCount=g.MemberCount,
                 evidence=g.Evidence,svgSliceRelPath=paths.GetValueOrDefault(g.Id)}),
             walls=r.Walls.Select(w=>new{id=w.Id,groupId=w.GroupId,status=w.Status,startMm=w.Edge.A.XY,endMm=w.Edge.B.XY,
@@ -103,10 +107,10 @@ internal static class Program
                 assumptionNote="height assumed"}),
             openings=r.Openings.Select(o=>new{id=o.Id,hostId=o.HostId,status=o.Status,kind=o.Kind,centerMm=o.Center.XY,
                 clearWidthMm=o.Width,grossWidthMm=o.Gross,clearHeightMm=o.Height??2100,sillHeightMm=o.Sill,
-                axisMm=o.Axis.XY,peerHostId=o.Peer,functionalSafety="NOT_ASSESSED",sourceIds=o.Sources,
+                axisMm=o.Axis.XY,peerHostId=o.Peer,postAnchorsMm=o.PostAnchors?.Select(x=>x.XY).ToArray(),functionalSafety="NOT_ASSESSED",sourceIds=o.Sources,
                 assumptionNote=o.Height.HasValue?"planar aperture bound; physical height and safety not assessed":
                     "planar aperture bound; height assumed; 3D clearance and safety not assessed"}),
-            equipment=Array.Empty<object>(),
+            equipment=r.Equipment.Select(e=>e.Json()),
             issues=r.Issues.Select(i=>new{id=i.Id,code=i.Code,summary=i.Detail==null?i.Code:i.Code+": "+i.Detail,
                 severity=i.Severity,positionMm=i.Position.XY,groupId=i.GroupId,svgSliceRelPath=paths.GetValueOrDefault(i.Id)})
         };

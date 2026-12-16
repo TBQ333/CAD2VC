@@ -108,6 +108,7 @@ internal sealed class Plan
     public readonly Dictionary<Box,V[]> DeviceFootprints=[];
     public readonly List<Seg> Filled=[];
     public readonly List<SolidRegion> Obstructions=[];
+    public readonly List<EquipmentOccurrence> DeviceOccurrences=[];
     public readonly List<Seg> PeeledStrokes=[];
     public readonly List<Section> PeeledSections=[];
     public readonly Dictionary<string,int> Loss=[];

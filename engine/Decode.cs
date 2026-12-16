@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 
 namespace Cad2Vc;
 
-internal sealed class Decode
+internal sealed class Decode(bool captureEquipment=false)
 {
     readonly Plan data=new();
     readonly HashSet<ulong> active=[];
@@ -28,7 +28,7 @@ internal sealed class Decode
         }
     }
 
-    public static (Plan data,string sha) FilePlan(string path)
+    public static (Plan data,string sha) FilePlan(string path,bool captureEquipment=false)
     {
         using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
         string sha=Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
@@ -41,7 +41,7 @@ internal sealed class Decode
             ".dxf"=>DxfReader.Read(file,notify),
             _=>throw new InvalidDataException()
         };
-        var d=new Decode().Extract(doc);
+        var d=new Decode(captureEquipment).Extract(doc);
         if(warnings>0) d.Miss("READER_NOTIFICATION",warnings);
         return (d,sha);
     }
@@ -61,11 +61,12 @@ internal sealed class Decode
     static bool Flat(XYZ n) => Math.Abs(n.X)<Eps && Math.Abs(n.Y)<Eps && Math.Abs(Math.Abs(n.Z)-1)<Eps;
     static Frame Ocs(Frame w,XYZ n) => n.Z<0 ? new(w.Origin,w.X*(-1),w.Y) : w;
 
-    void Visit(IEnumerable<Entity> entities, Frame w, string path, int depth)
+    void Visit(IEnumerable<Entity> entities, Frame w, string path, int depth,ulong blockHandle=0,string? blockName=null)
     {
         if(depth>24) { data.Miss("DEPTH_LIMIT"); return; }
         int ordinal=0, begin=data.Edges.Count, start=data.Sections.Count;
         int labelStart=data.Labels.Count, arcStart=data.Arcs.Count, fillStart=data.Filled.Count;
+        int obstructionStart=data.Obstructions.Count, lossStart=data.Loss.Values.Sum();
         bool leaf=depth>0;
         foreach(var entity in entities)
         {
@@ -85,7 +86,7 @@ internal sealed class Decode
                         ||i.IsMultiple || i.SpatialFilter!=null || i.XScale==0 || i.YScale==0)
                     { data.Miss("UNSUPPORTED_INSERT"); continue; }
                     if(!active.Add(i.Block.Handle)) { data.Miss("BLOCK_CYCLE"); continue; }
-                    Visit(i.Block.Entities,Ocs(w,i.Normal).Child(i),id,depth+1);
+                    Visit(i.Block.Entities,Ocs(w,i.Normal).Child(i),id,depth+1,i.Block.Handle,i.Block.Name);
                     active.Remove(i.Block.Handle);
                     break;
                 case Solid or Hatch:
@@ -131,6 +132,18 @@ internal sealed class Decode
             }
         }
 
+        if(captureEquipment && leaf && data.Edges.Count-begin<=5000 && data.Sections.Count-start<=512)
+        {
+            bool other=data.Arcs.Count!=arcStart||data.Filled.Count!=fillStart||
+                data.Obstructions.Count!=obstructionStart||data.Loss.Values.Sum()!=lossStart;
+            var occurrence=EquipmentOccurrence.Create(path,blockHandle,blockName,w.Origin,w.X,w.Y,
+                data.Edges.GetRange(begin,data.Edges.Count-begin),data.Sections.GetRange(start,data.Sections.Count-start),other);
+            if(occurrence!=null)
+            {
+                if(data.DeviceOccurrences.Count<50000) data.DeviceOccurrences.Add(occurrence);
+                else if(!data.Loss.ContainsKey("DEVICE_OCCURRENCE_LIMIT")) data.Miss("DEVICE_OCCURRENCE_LIMIT");
+            }
+        }
         // A dense leaf, never its enclosing container, may own internal machine strokes.
         if(!leaf || data.Edges.Count-begin<4) return;
         // Repeated compact supports are a machine/rack signal even when all

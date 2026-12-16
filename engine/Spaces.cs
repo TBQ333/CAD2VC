@@ -141,7 +141,7 @@ internal sealed partial class Spatial
                         {r.Local("GATE_OBSTRUCTION",g.Mid,"fence_ring");continue;}
                         string[] refs=[h.Edge.Id,h2.Edge.Id,..p.Id.Split('+'),..q.Id.Split('+'),..(hinge!=null?new[]{hinge.Id}:[])];
                         r.Openings.Add(new($"O{r.Openings.Count+1}",h.Id,"safety_gate",g.A+u*((hi+lo)/2),
-                            net,refs.Distinct().ToArray(),Gross:g.Length,Axis:Unoriented(u),Peer:h2.Id));
+                            net,refs.Distinct().ToArray(),Gross:g.Length,Axis:Unoriented(u),Peer:h2.Id,PostAnchors:[p.Center,q.Center]));
                     }
                 }
                 else

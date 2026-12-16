@@ -8,6 +8,7 @@ internal sealed class Result(Plan plan)
     public readonly List<Column> Columns=[];
     public readonly List<Fence> Fences=[];
     public readonly List<Opening> Openings=[];
+    public readonly List<EquipmentPlacement> Equipment=[];
     public readonly List<Issue> Issues=[];
     public const string Preview="ASSUMED_PREVIEW", Red="RED_UNRESOLVED";
     public sealed record Group(string Id,string Kind,string Label,int MemberCount,string[] Evidence,V Focus,
@@ -15,7 +16,7 @@ internal sealed class Result(Plan plan)
     public sealed record Wall(string Id,string GroupId,Seg Edge,string SourceKind,string[] Sources,string Status=Preview);
     public sealed record Column(string Id,string GroupId,Section Shape,string Status=Preview,bool Embedded=false);
     public sealed record Fence(string Id,string GroupId,Seg Edge,bool First,bool Last,string Island,string Status=Preview);
-    public sealed record Opening(string Id,string HostId,string Kind,V Center,double Width,string[] Sources,string Status=Preview,double Gross=0,double Sill=0,double? Height=null,V Axis=default,string? Peer=null);
+    public sealed record Opening(string Id,string HostId,string Kind,V Center,double Width,string[] Sources,string Status=Preview,double Gross=0,double Sill=0,double? Height=null,V Axis=default,string? Peer=null,V[]? PostAnchors=null);
     public sealed record Issue(string Id,string Code,V Position,string? GroupId,string Severity,string? Detail);
     public void Warn(string code,V point,string? group=null,string severity="RED",string? detail=null)
     {

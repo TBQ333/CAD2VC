@@ -66,6 +66,53 @@ subspan or refused with a scoped diagnosis. A safe optional residual is reported
 not added to the fixed-corpus correct-placement counts. None of these synthetic floor values
 is a claim of statutory or certified safety clearance.
 
+## Wave 3 parameter assembly and SQLite gate (CAD2VC-003)
+
+    py -3.11 -m unittest discover -s benchmarks -p 'test*.py' -v
+    py -3.11 benchmarks/run_phase0.py --wave 3 --run-name assembly-wave3 --engine engine/bin/Release/net8.0/CAD2VC.dll --enforce-synthetic
+
+Wave 3 preserves all 15 Wave 1/2 drawings and raw label files. Four additional authored
+drawings cover material and void witnesses around L/T/cross/oblique wall joints and an
+embedded column, true door and window Z sections (only window has a sill), oblique fence
+subdivision including 3,370→2,000+1,370 mm, and directed equipment. The equipment fixture
+has six accepted instances in one family (0/90/180/270/27/337°, nonzero block base,
+and independently measured 1.04 scaling) plus mirrored, crate/pallet-versus-AGV,
+near-rectangular and equal-margin counterexamples. Ambiguity is not automatic placement.
+The synthetic five-entry SQLite is created only in the ignored run folder and checked
+for an unchanged SHA-256 with no sidecars. The same input is recognized both with no
+catalog option and a nonexistent catalog path: neither may verify any equipment.
+
+The independent 3D oracle reconstructs the full Z interval of each prism and keeps
+cylinders circular. It uses ear clipping and oriented half-plane intersection for actual
+footprint overlap, not the recognizer's SAT or an AABB-only collision estimate. H-profile
+web bays must remain open. Examined fence panels run from 100 mm to frame-height minus
+100 mm with full-height posts; every subdivision needs a separate panel and the two
+surveyed gate posts. Aperture clearance checks the whole reserved box and actual wall,
+fence and device material, not just a center ray. Positive material/negative void witnesses
+and an explicit measured envelope for every buildable placement prevent a producer
+from claiming 0 collisions by submitting no solids. Exactly shared faces are not overlaps.
+
+The separate deliberate-collision drawing adds a true raw CAD INSERT that interferes with
+another catalog fixture by 1,840 × 640 × 720 mm. The independent geometric gate and native
+result must agree on that actual labelled pair; the raw recognizer output and source are
+SHA-pinned. `automatic3dPlacementAllowed` must be false in this negative assay. It does not
+add failures or successes to the 19 clean-layout case denominator. 3D zero is measured
+only for these installed **blueprint parameter envelopes** and does not represent native
+VC `.vcmx` assembly, licensed model mesh clearance, official-catalog recognition,
+or customer drawing accuracy. The approved real/AI/old comparison remains NOT_RUN when
+that evidence is unavailable.
+
+A separate source-authority cohort runs six real recognition CLI probes. Unitless DXF,
+a missing block reference far from the recognized work, a native reader dictionary
+notification and a real line on an unsupported elevated source plane are deliberately
+incomplete. Their whole-drawing and committed 3D clash totals must be explicitly null,
+with `inputCoverage` and `status` both `PARTIAL` and automatic placement disabled. A
+readable local preview does not upgrade the incomplete file. Two independent positive
+geometry measurements verify that neither a draft wall at a shared endpoint nor a
+draft embedded column can extend or cut a measured wall prism. The raw conflicted
+participants must be present in the result, and a typed confidence-interface hold
+keeps that measured geometry auditable without certifying it for automatic placement.
+
 ## What gets scored
 
 - The classifier sees the raw DXF only. The five original DXFs and independent labels are
