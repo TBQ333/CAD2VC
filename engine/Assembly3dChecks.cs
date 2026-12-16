@@ -77,7 +77,37 @@ internal sealed partial class Assembly3d
         Require(splitm.clashes.Count==1&&splitm.bodies.Count(b=>b.OwnerId=="W1")==1&&
                 split.Walls.Single().Status==Result.Preview&&splitm.issues.Contains("CONFIDENCE_INTERFACE_UNRESOLVED"),
             "preview embedded section cannot carve confirmed wall; retain physical overlap report");
-        foreach(string loss in new[]{"UNKNOWN_UNITS","UNRESOLVED_XREF","READER_NOTIFICATION"})
+        var noisy=Scene();
+        Wall(noisy,"W1",new(0,0),new(4800,0),200);
+        foreach(string info in new[]{"HIDDEN","DEGENERATE","OTHER_ARC","BULGE","VARIABLE_WIDTH",
+            "EMPTY_POLYLINE","FILL_OPEN","FILL_NOT_RECTANGLE","FILL_LOOP_COUNT","FILL_PLANE",
+            "FILL_NOT_STRIP","FILL_NONLINEAR_PATH","UNSUPPORTED_ENTITY_OR_PLANE","UNSUPPORTED_INSERT","READER_NOTIFICATION"})
+            noisy.Source.Miss(info,128);
+        var cleanEvidence=new Assembly3d(noisy);
+        using var receipt=System.Text.Json.JsonSerializer.SerializeToDocument(cleanEvidence.Run());
+        Require(noisy.Source.MissingGeometryCount==128 && !noisy.Source.HasFatalLoss &&
+            noisy.Source.InfoCounts.Count==15 && noisy.Source.InfoCounts.Values.All(v=>v==128) &&
+            receipt.RootElement.GetProperty("automatic3dPlacementAllowed").GetBoolean(),
+            "3D harmless CAD annotations preserve automatic local placement");
+        mixed.Walls.Add(new("W3","Unrelated",new(new(20000,0),new(28000,0),"c",220),"wide_polyline",["c"],"VERIFIED"));
+        mixed.Walls[0]=mixed.Walls[0] with {Status="VERIFIED"};
+        using var isolated=System.Text.Json.JsonSerializer.SerializeToDocument(new Assembly3d(mixed).Run());
+        Require(mixed.Walls[0].Status==Result.Preview&&mixed.Walls[2].Status=="VERIFIED"&&
+            isolated.RootElement.GetProperty("automatic3dPlacementAllowed").GetBoolean(),
+            "3D held seam cannot veto independent confirmed building");
+        var occluded=Scene();
+        Wall(occluded,"W1",new(-200,0),new(200,0),180);
+        occluded.Columns.Add(new("C1","COLUMN",new(default,800,800,0,"rect","pillar"),"VERIFIED",true));
+        occluded.Walls.Add(new("W2","FAR",new(new(11000,0),new(19000,0),"far",220),"wide_polyline",["far"],"VERIFIED"));
+        var filtered=new Assembly3d(occluded);
+        using var far=System.Text.Json.JsonSerializer.SerializeToDocument(filtered.Run());
+        Require(!filtered.partial && filtered.issues.Contains("WALL_COMPLETELY_OCCLUDED") &&
+            filtered.bodies.Any(b=>b.OwnerId=="W2"&&b.Status=="VERIFIED") &&
+            filtered.bodies.Any(b=>b.OwnerId=="W1"&&b.Status==Result.Preview) &&
+            far.RootElement.GetProperty("committedClashes").GetInt32()==0 &&
+            far.RootElement.GetProperty("automatic3dPlacementAllowed").GetBoolean(),
+            "3D occluded short pier held locally; distant wall retained");
+        foreach(string loss in new[]{"UNKNOWN_UNITS","UNRESOLVED_XREF","READER_ERROR","BLOCK_CYCLE","DEPTH_LIMIT"})
         {
             var bad=Scene();
             Wall(bad,"W1",new(0,0),new(4800,0),200);

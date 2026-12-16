@@ -4,9 +4,9 @@ internal sealed partial class Spatial
 {
     void Promote()
     {
-        if(plan.Loss.Count!=0||r.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null)) return;
+        if(plan.HasFatalLoss||r.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null)) return;
         var bad=ConflictingPhysicalWalls();
-        if(plan.Loss.Count!=0) return;
+        if(plan.HasFatalLoss) return;
         foreach(var issue in r.Issues.Where(i=>i.Severity=="RED"&&i.GroupId!=null)) bad.Add(issue.GroupId!);
         var obstacles=new Index<SolidRegion>(plan.Obstructions,s=>s.Bounds);
         bool Block(Box b)=>obstacles.Query(b).Any();

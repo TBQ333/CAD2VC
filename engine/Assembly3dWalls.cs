@@ -74,8 +74,13 @@ internal sealed partial class Assembly3d
             volumes[i]=parts;
             if(parts.Count==0)
             {
-                Miss("WALL_COMPLETELY_OCCLUDED");
-                return;
+                // Keep the measured envelope as review evidence, never as an
+                // authoritative cutter. Its local peers are held during Measure.
+                heldOwners.Add(w.Id);
+                if(!issues.Contains("WALL_COMPLETELY_OCCLUDED")) issues.Add("WALL_COMPLETELY_OCCLUDED");
+                r.Warn("AMBIGUOUS_GEOMETRY",w.Edge.Mid,w.GroupId,detail:"WALL_COMPLETELY_OCCLUDED");
+                if(!TryAdd(Shape(w.Id,"wall_body",Result.Preview,Floor,WallTop,outlines[i]))) return;
+                continue;
             }
             foreach(var p in parts)
                 if(!TryAdd(Shape(p.OwnerId,p.Role,p.Status,p.ZMin,p.ZMax,p.Polygon!))) return;

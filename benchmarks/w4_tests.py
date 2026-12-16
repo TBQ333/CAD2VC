@@ -58,6 +58,113 @@ class BlueprintAndSession(unittest.TestCase):
         session.load(path,expected_sha=raw["source"]["sha256"])
         return session,host,timer,hud,path,raw
 
+    def test_noise_ledger_compatible_and_fatal_cannot_hide_under_info(self):
+        path,raw=stage_receipt(SOURCE,"wall-and-door")
+        before=B(path,deepcopy(raw),"legacy",None).batch()
+        src=raw["source"]
+        src.update(infoCounts={"HIDDEN":28,"DEGENERATE":10622,"OTHER_ARC":147650,"BULGE":547,
+            "FILL_NOT_RECTANGLE":734,"FILL_NOT_STRIP":115,"FILL_OPEN":118,"FILL_LOOP_COUNT":13,
+            "FILL_PLANE":147,"FILL_NONLINEAR_PATH":4,"VARIABLE_WIDTH":10,"EMPTY_POLYLINE":1,
+            "UNSUPPORTED_ENTITY_OR_PLANE":289074,"UNSUPPORTED_INSERT":522,"READER_NOTIFICATION":626},
+            fatalLossCounts={})
+        self.assertEqual(B(path,deepcopy(raw),"noise",None).batch(),before)
+        for patch in ({"fatalLossCounts":{"READER_ERROR":1}},{"infoCounts":{"UNKNOWN_UNITS":1}},
+                      {"infoCounts":{"UNRESOLVED_XREF":1}},{"infoCounts":{"HIDDEN":False}},
+                      {"infoCounts":{"HIDDEN":-1}},{"fatalLossCounts":[]},{"infoCounts":{"x/y":1}}):
+            broken=deepcopy(raw)
+            broken["source"].update(patch)
+            with self.assertRaises(CE):
+                B(path,broken,"broken",None)
+
+    def test_catalog_preflight_skips_only_unavailable_groups_before_mutation(self):
+        s,h,t,_,path,raw=self.loaded("w3-equipment-pose-gates")
+        h.catalog_problem=lambda key:"MISSING_ASSET"
+        before=h.snapshot_originals()
+        with self.assertRaisesRegex(CE,"NO_EXACT_LOCAL_ASSET"):
+            s.place_verified()
+        self.assertFalse(h.generated or h.events or t.callback)
+        existing=len(raw["equipment"])
+        raw["groups"].extend([
+            {"id":"MISS","kind":"equipment_family","label":"missing","memberCount":1,"status":"VERIFIED"},
+            {"id":"WEST","kind":"wall_partition","label":"independent","memberCount":1,"status":"VERIFIED"}])
+        missing=dict(raw["equipment"][0],id="M",groupId="MISS",vcCatalogHint="missing42",
+                     sourceIds=["far"],centerMm=[100000,100000])
+        raw["equipment"].append(missing)
+        raw["walls"].append({"id":"WALL","groupId":"WEST","status":"VERIFIED","sourceIds":["west"]})
+        raw["assembly3d"]["volumes"].extend([
+            dict(raw["assembly3d"]["volumes"][0],id="MB",ownerId="M",
+                 polygonMm=[[98580,99530],[101420,99530],[101420,100470],[98580,100470]]),
+            body("WALL","WEST",-20000)])
+        s.load_blueprint(B(path,raw,"isolated",None))
+        h.catalog_problem=lambda key:"MISSING_ASSET" if key=="missing42" else None
+        self.assertEqual(s.place_verified(),existing+1)
+        self.assertFalse(h.generated or h.events)
+        _exercise(t,h)
+        self.assertEqual(s.state,"COMPLETED_WITH_ISSUES")
+        self.assertEqual(s.skipped_assets,{"MISS":"MISSING_ASSET"})
+        self.assertEqual(len(h.generated),existing+1)
+        self.assertTrue(any(item.kind=="wall_body" for item in h.generated))
+        self.assertFalse(any(item.catalog=="missing42" for item in h.generated))
+        self.assertEqual(s.clear(),existing+1)
+        h.assert_originals(before)
+
+    def test_automatic_scanning_cached_per_host_and_override_does_not_fall_back(self):
+        from unittest.mock import patch
+        from vc_plugin import vc_host
+        with tempfile.TemporaryDirectory(dir=OUT) as scratch:
+            root=Path(scratch)
+            h=vc_host.VcHost(None,core=object(),features=object(),geometry=object())
+            with patch.object(vc_host,"_asset_roots",return_value=()) as known, \
+                    patch.object(vc_host,"discover_assets",return_value={"model":root/"cache"}) as search:
+                for _ in range(2):
+                    h.index_local(root/"5.2"/"vc_plugin","",root)
+                    h._worker.join(10)
+                    self.assertEqual(h._assets,{"model":root/"cache"})
+                known.assert_called_once_with(("5.2",))
+                search.assert_called_once()
+                h.index_local(root,root/"does-not-exist.json",root)
+                h._worker.join(10)
+                self.assertEqual(h._assets,{})
+                self.assertEqual(h.catalog_problem("model"),"MISSING_ASSET")
+                search.assert_called_once()
+
+    def test_scoped_catalog_discovery_and_schema3_no_alias_or_blind_import(self):
+        from vc_plugin.vc_host import VcHost,discover_assets,read_asset_index
+        with tempfile.TemporaryDirectory(dir=OUT) as scratch:
+            root=Path(scratch)
+            def model(name,vcid,kind="Component"):
+                path=root/name
+                with zipfile.ZipFile(path,"w") as z:
+                    z.writestr("model.xml",f'<M><Property name="VCID">{vcid}</Property>'
+                        f'<Property name="ModelType">{kind}</Property></M>')
+                    z.writestr("component.rsc",b"STUB")
+                    z.writestr("component.dat",b"STUB")
+                return path
+            good=model("中文 设备.vcmx","VCID:{ASSET-42}")
+            model("asset-42.vcmx","wrong-identity")
+            model("another.vcmx","WRONG-IDENTITY")
+            model("guid","cache-model")
+            model("layout.vcmx","layout","Layout")
+            (root/"bad.vcmx").write_bytes(b"PK invalid")
+            cfg=root/"asset_index.json"
+            cfg.write_text(json.dumps({"schema":3,"assets":[{"path":str(good),"vcid":"asset-42"}]}))
+            self.assertEqual(read_asset_index(cfg),{"asset-42":str(good)})
+            index=discover_assets([root])
+            self.assertEqual(index,{"asset-42":good,"wrong-identity":None,"cache-model":root/"guid"})
+            h=VcHost(None,core=object(),features=object(),geometry=object())
+            h.index_local(root,cfg,root)
+            h._worker.join(10)
+            self.assertFalse(h.indexing)
+            self.assertIsNone(h.catalog_problem("asset-42"))
+            self.assertEqual(h.catalog_problem("missing"),"MISSING_ASSET")
+            model(good.name,"replaced")
+            self.assertEqual(h.catalog_problem("asset-42"),"UNVERIFIED_ASSET")
+            cfg.write_text('{"a":"x","a":"y"}')
+            with self.assertRaises(ValueError):
+                read_asset_index(cfg)
+            cfg.write_text(json.dumps({"VCID:{A}":"first","a":"second"}))
+            self.assertEqual(read_asset_index(cfg),{"a":None})
+
     def test_confirm_one_preview_group_undo_red_isolated_never_touches_other(self):
         s,h,t,hud,_,raw=self.loaded("rooms-vs-5s")
         preview=[g for g in raw["groups"] if g["status"]=="ASSUMED_PREVIEW"]
@@ -109,7 +216,7 @@ class BlueprintAndSession(unittest.TestCase):
                 elif mode=="twoGeometries":
                     vol["circleMm"]={"radiusMm":1,"centerMm":[0,0]}
                 elif mode=="partialForgedZero":
-                    cand["source"].update(coverage="PARTIAL",lossCounts={"READER_NOTIFICATION":1})
+                    cand["source"].update(coverage="PARTIAL",lossCounts={"READER_ERROR":1})
                     a.update(inputCoverage="PARTIAL",status="ASSESSED",committedClashes=0,
                              threeDimensionalClashes=0,automatic3dPlacementAllowed=True)
                 elif mode=="nanCoordinate":
@@ -225,6 +332,8 @@ class Transactions(unittest.TestCase):
         def v(x,y,z): return SimpleNamespace(X=x,Y=y,Z=z)
         world=SimpleNamespace(Components=[])
         operations=[]
+        missing=object()
+        native_id={"load":"cad-model-42","clone":"cad-model-42"}
         class N:
             def __init__(self):
                 self.Name=f"catalog_instance_{len(world.Components)}"
@@ -232,13 +341,27 @@ class Transactions(unittest.TestCase):
                 self.Parent=world
                 self.IsValid=True
                 self.Children=[]
+                self._native_vcid="cad-model-42"
                 self.Properties={"VCID":SimpleNamespace(Value="cad-model-42")}
                 self.BoundingBox=SimpleNamespace(Center=v(147,82,360),HalfDiagonal=v(1420,470,360))
                 self.Visible=True
+            @property
+            def VCID(self):
+                if self._native_vcid is missing:
+                    raise AttributeError("VCID")
+                return self._native_vcid
+            def identity(self,value):
+                # Set by native-model injection only; the public getter is
+                # read-only and independent of an editable same-name property.
+                self._native_vcid=value
+            def delete(self):
+                operations.append(("delete",self))
+                world.Components.remove(self)
             def clone(self,*,shared):
                 operations.append(("clone",shared))
                 assert shared is False
                 other=N()
+                other.identity(native_id["clone"])
                 world.Components.append(other)
                 return other
         claimed={"vcCatalogHint":"cad-model-42","sizeMm":[2840,940,720],
@@ -246,8 +369,14 @@ class Transactions(unittest.TestCase):
         def load_model(path):
             operations.append(("load",path))
             ref=N()
+            ref.identity(native_id["load"])
             world.Components.append(ref)
             return ref
+        original=N()
+        original.Name="original-user-object"
+        original.identity("USER-MANUAL")
+        before=dict(original.Properties)
+        world.Components.append(original)
         with tempfile.TemporaryDirectory(dir=OUT) as scratch:
             asset=Path(scratch)/"批准的测试模型.vcmx"
             def meta(id_):
@@ -266,16 +395,78 @@ class Transactions(unittest.TestCase):
                 h.load(world,"cad-model-42")
             self.assertFalse(operations)
             meta("cad-model-42")
+            for variant in (missing, None, "", "  ", "wrong"):
+                with self.subTest(action="load",variant=variant):
+                    native_id["load"]=variant
+                    with self.assertRaisesRegex(HU,"native catalog identity missing"):
+                        h.load(world,"cad-model-42")
+                    self.assertEqual([e[0] for e in operations],["load","delete"])
+                    self.assertEqual(world.Components,[original])
+                    self.assertFalse(h._catalog_handles)
+                    operations.clear()
+            native_id["load"]="cad-model-42"
             ref=h.load(world,"cad-model-42")
             ref2=h.clone(world,ref)
             self.assertEqual([e[0] for e in operations],["load","clone"])
             self.assertFalse(ref.Visible or ref2.Visible)
+            ref.Properties["VCID"].Value="spoof-disagrees-with-native"
+            del ref2.Properties["VCID"]
             h.fit(world,ref,claimed)
             h.fit(world,ref2,claimed)
+            self.assertEqual(ref.VCID,"cad-model-42")
+            self.assertEqual(ref2.VCID,"cad-model-42")
             for edit in ({"vcCatalogHint":"looks-similar"},{"sizeMm":[2953.6,977.6,720]},
                          {"catalogOriginToCenterMm":[147,80,0]}):
                 with self.assertRaises(HU):
                     h.fit(world,ref,{**claimed,**edit})
+            for variant in (missing, None, "", "wrong"):
+                with self.subTest(action="clone",variant=variant):
+                    native_id["clone"]=variant
+                    at=len(operations)
+                    with self.assertRaisesRegex(HU,"native catalog identity missing"):
+                        h.clone(world,ref)
+                    self.assertEqual([e[0] for e in operations[at:]],["clone","delete"])
+                    self.assertEqual(world.Components,[original,ref,ref2])
+            ref.identity(missing)
+            at=len(operations)
+            with self.assertRaisesRegex(HU,"native catalog identity missing"):
+                h.clone(world,ref)
+            self.assertEqual(len(operations),at)  # reject invalid prototype before cloning
+            for variant in (missing, None, "", "wrong"):
+                with self.subTest(action="fit",variant=variant):
+                    seen=h.load(world,"cad-model-42")
+                    seen.identity(variant)
+                    with self.assertRaisesRegex(HU,"native catalog identity missing"):
+                        h.fit(world,seen,claimed)
+                    self.assertNotIn(id(seen),h._catalog_handles)
+                    self.assertIn(seen,world.Components)  # fit is read-only
+                    h.delete(world,seen)
+            self.assertEqual(world.Components,[original,ref,ref2])
+            self.assertEqual(original.Properties,before)
+            self.assertTrue(original.Visible)
+
+            # Native identity can also disappear AFTER the successful load,
+            # while placement installs its own markers. Exercise real fit and
+            # verified rollback, not an injected generic fit exception.
+            from unittest.mock import patch
+            def write_marks(active,target,marks):
+                self.assertIs(active,world)
+                target.Properties.update((k,SimpleNamespace(Value=v)) for k,v in marks.items())
+                target.identity(missing)
+            transaction=P(h)
+            row=dict(body("fit-race"),role="equipment",zMinMm=0,zMaxMm=720,
+                     equipment=dict(claimed,centerMm=[0,0],yawDeg=0,mirrored=False))
+            with patch.object(h,"set_markers",side_effect=write_marks):
+                at=len(operations)
+                transaction.begin([row])
+                with self.assertRaisesRegex(PE,"transaction rolled back: native catalog identity missing"):
+                    transaction.step()
+                self.assertEqual([e[0] for e in operations[at:]],["load","delete"])
+            self.assertFalse(transaction.busy)
+            self.assertEqual(world.Components,[original,ref,ref2])
+            self.assertEqual(original.Properties,before)
+            self.assertEqual(original.VCID,"USER-MANUAL")
+            self.assertTrue(original.Visible)
 
     def test_closed_rollback_after_late_publication_failure_preserves_earlier_group(self):
         h=MockHost(BUILD_MESH,HU)

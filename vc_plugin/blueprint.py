@@ -9,7 +9,7 @@ import re
 import stat
 from xml.etree import ElementTree
 
-_LIMIT = 32 * 1024 * 1024
+_LIMIT = 128 * 1024 * 1024
 _IDS = re.compile(r"[A-Za-z0-9_.:-]{1,96}\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _STATES = {"VERIFIED", "ASSUMED_PREVIEW", "USER_CONFIRMED", "RED_UNRESOLVED"}
@@ -18,7 +18,8 @@ _OWNER_KINDS = ("walls", "columns", "fences", "openings", "equipment")
 _ROLES = {"wall_body":"walls", "column":"columns", "fence_panel":"fences", "fence_post":"fences",
           "lintel":"openings", "sill":"openings", "equipment":"equipment"}
 _LOCAL_RED = {"AMBIGUOUS_GEOMETRY", "UNLABELED_CLOSED_FACE", "UNCERTAIN_FENCE_HOST",
-              "UNRESOLVED_LOCAL_OPENING"}
+              "UNRESOLVED_LOCAL_OPENING", "LOCAL_DENSITY_CAP", "LOCAL_EXPANSION_LIMIT",
+              "LOCAL_MEDIAL_BUDGET", "WALL_COMPLETELY_OCCLUDED"}
 _UNITS = (1, 2, 4, 5, 6, 7, 10, 13, 14)
 _WIN_RESERVED = getattr(ntpath, "isreserved", None)
 
@@ -181,7 +182,19 @@ class Blueprint:
                 src.get("coverage") in ("COMPLETE", "PARTIAL") and
                 isinstance(src.get("lossCounts"), dict), "SOURCE_CONTRACT")
         require(expected_sha is None or (_sha(expected_sha) and src["sha256"] == expected_sha), "SOURCE_DIGEST")
-        require(all(type(n) is int and 0 <= n <= 100000000 for n in src["lossCounts"].values()), "SOURCE_LOSS_LEDGER")
+        # Old receipts only carried lossCounts. The new alias must never
+        # contradict it or let an INFO entry reclassify a fatal condition.
+        for field in ("lossCounts", "infoCounts", "fatalLossCounts"):
+            ledger = src.get(field, {})
+            require(isinstance(ledger, dict) and len(ledger) <= 512 and all(
+                isinstance(k, str) and re.fullmatch("[A-Z][A-Z0-9_]{0,95}", k)
+                and type(n) is int and 0 <= n <= 2147483647 for k,n in ledger.items()), "SOURCE_LOSS_LEDGER")
+        self._fatal = src.get("fatalLossCounts",src["lossCounts"])
+        info = src.get("infoCounts",{})
+        require(self._fatal == src["lossCounts"] and not set(info).intersection(self._fatal) and
+                not set(info).intersection({"UNKNOWN_UNITS","UNRESOLVED_XREF","BLOCK_CYCLE","DEPTH_LIMIT",
+                                            "READER_ERROR","GLOBAL_EXPANSION_LIMIT","GLOBAL_TRUNCATION"}),
+                "SOURCE_LEDGER_CONTRADICTION")
         require(src.get("modelSpaceOnly") is True, "SOURCE_SCOPE")
         self._groups = _index(_rows(data, "groups", 30000))
         for group in self._groups.values():
@@ -234,7 +247,7 @@ class Blueprint:
                 asm.get("nativeVcMesh") == "NOT_RUN", "ASSEMBLY_CONTRACT")
         require(asm["inputCoverage"] == src["coverage"], "SOURCE_ASSEMBLY_CONTRADICTION")
         source_clean = (src["coverage"] == "COMPLETE" and type(src.get("insUnits")) is int and
-                        src["insUnits"] in _UNITS and not any(src["lossCounts"].values()))
+                        src["insUnits"] in _UNITS and not any(self._fatal.values()))
         if not source_clean:
             require(src["coverage"] == "PARTIAL" and asm["status"] == "PARTIAL" and
                     asm["automatic3dPlacementAllowed"] is False and
@@ -409,7 +422,7 @@ class Blueprint:
     def _prerequisites(self):
         a, s = self._assembly, self._source
         require(a["status"] == "ASSESSED" and a["inputCoverage"] == s["coverage"] == "COMPLETE"
-                and s.get("insUnits") in _UNITS and not any(s["lossCounts"].values()), "INCOMPLETE_SOURCE")
+                and s.get("insUnits") in _UNITS and not any(self._fatal.values()), "INCOMPLETE_SOURCE")
         for row in self._issues.values():
             if row["severity"] != "RED":
                 continue

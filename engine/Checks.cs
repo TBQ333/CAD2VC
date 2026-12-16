@@ -238,6 +238,7 @@ internal static class Checks
         Assert(new Clearance(island).Blocked(default,new(1,0),65,1175,65),"exact compact SOLID blocks safety gate");
         count+=Assembly3d.Check();
         Assert(EquipmentRecognition.Check(),"equipment mapping and offline fallback");
+        TopologyChecks.Run();
         Console.WriteLine($"PASS total={count}");
         return 0;
     }

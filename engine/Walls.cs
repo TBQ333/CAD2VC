@@ -9,26 +9,35 @@ internal sealed partial class Spatial
 
     static Strip? Ridge(Seg a,Seg b)
     {
-        var u=a.U;
-        if(Math.Abs(u.Cross(b.U))>.002) return null;
-        double x=(b.A-a.A).Dot(u), y=(b.B-a.A).Dot(u);
-        double lo=Math.Max(0,Math.Min(x,y)), hi=Math.Min(a.Length,Math.Max(x,y));
-        if(hi-lo<600) return null;
-        V p=a.A+u*lo,q=a.A+u*hi;
-        V n=(u+(b.U.Dot(u)<0?b.U*(-1):b.U)).Unit.Left;
-        V v=b.U.Left;
-        double h(V point)=>v.Dot(b.A-point)/(v.Dot(n)+u.Left.Dot(n)*Math.Sign(b.U.Dot(u)));
-        double h0=h(p),h1=h(q);
-        double width=Math.Abs(h0+h1);
-        if(width is <79.9999 or >550.0001 || Math.Abs(h0-h1)>2.5 || hi-lo<3*width) return null;
-        return new(a,b,new(p+n*h0,q+n*h1,a.Id+"+"+b.Id,width));
+        if(Math.Abs(a.U.Cross(b.U))>Math.Sin(Math.PI/180)) return null;
+        // Clip both measured faces to the same bisector coordinate. An
+        // angled rail cannot extend the common interval by its overhang.
+        V u=(a.U+(a.U.Dot(b.U)<0?b.U*(-1):b.U)).Unit;
+        double x=(b.A-a.A).Dot(u),y=(b.B-a.A).Dot(u);
+        double lo=Math.Max(0,Math.Min(x,y)),hi=Math.Min(a.D.Dot(u),Math.Max(x,y));
+        if(hi-lo<299.9999) return null;
+        V Center(double t,out double thickness)
+        {
+            V p=a.A+a.U*(t/a.U.Dot(u));
+            V q=b.A+b.U*((t-x)/b.U.Dot(u));
+            thickness=(q-p).Dot(u.Left);
+            return (p+q)*.5;
+        }
+        V begin=Center(lo,out var h0), end=Center(hi,out var h1);
+        double width=Math.Abs((h0+h1)*.5);
+        if(h0*h1<=0||Math.Min(Math.Abs(h0),Math.Abs(h1))<79.9999||
+            Math.Max(Math.Abs(h0),Math.Abs(h1))>550.0001||
+            Math.Abs(h0-h1)>Math.Max(12,.08*width)||hi-lo+1e-4<1.2*width) return null;
+        return new(a,b,new(begin,end,a.Id+"+"+b.Id,width));
     }
 
     void Walls()
     {
         bool Structural(Seg e)=>!muted.Contains(e.Id)&&!fenceSource.Contains(e.Id)
             && (!markings.Contains(e.Id)||roomEdges.Contains(e.Id));
-        var strokes=plan.Edges.Where(e=>e.Length>=600&&Structural(e)).ToArray();
+        var unsafeAreas=new Index<Box>(quarantined.Select(z=>z.Area.Grow(551)),b=>b);
+        var strokes=plan.Edges.Where(e=>e.Length>=299.9999&&Structural(e)&&
+            (quarantined.Count==0||!unsafeAreas.Query(e.Box).Any())).ToArray();
         var site=new Index<int>(Enumerable.Range(0,strokes.Length),i=>strokes[i].Box);
         var devices=new Index<Box>(islands,b=>b);
         var forbidden=new Index<Face>(rooms.Where(x=>x.kind=="forbidden").Select(x=>x.face),f=>f.Bounds);
@@ -46,7 +55,8 @@ internal sealed partial class Spatial
             if(Veto(s)) continue;
             groups[s.Id]=[new("","",s,"hatch_solid",[s.Id])];
         }
-        long visits=0;
+        var work=new Dictionary<Zone,(int visits,int pairs)>();
+        var blocked=new HashSet<Zone>();
         for(int i=0;i<strokes.Length;i++)
         {
             var s=strokes[i];
@@ -59,26 +69,42 @@ internal sealed partial class Spatial
                 }
                 continue;
             }
+            var tile=Zone.At(s.Mid);
+            if(blocked.Contains(tile)) continue;
+            var cost=work.GetValueOrDefault(tile);
             foreach(var j in site.Query(s.Box.Grow(551)))
             {
                 if(j<=i || strokes[j].Width!=0) continue;
-                if(++visits>3_000_000 || pairs.Count>120000) { plan.Miss("MEDIAL_BUDGET");return; }
+                if(++cost.visits>65536 || cost.pairs>=4096)
+                {
+                    blocked.Add(tile);
+                    Hold(s.Mid,"MEDIAL_BUDGET");
+                    break;
+                }
                 var pair=Ridge(s,strokes[j]);
                 if(pair==null) continue;
                 var axis=pair.Axis;
                 if(Veto(axis)) continue;
                 pairs.Add(pair);
+                cost.pairs++;
             }
+            work[tile]=cost;
+        }
+        if(blocked.Count!=0)
+        {
+            var budgetHolds=new Index<Box>(blocked.Select(z=>z.Area.Grow(551)),b=>b);
+            pairs.RemoveAll(p=>budgetHolds.Query(p.A.Box).Any()||budgetHolds.Query(p.B.Box).Any());
         }
         var incident=pairs.SelectMany(p=>new[]{(p.A.Id,p),(p.B.Id,p)}).ToLookup(t=>t.Id,t=>t.p);
         var uncertain=new HashSet<string>();
-        long conflictWork=0;
+
         bool Conflicts(Strip p)
         {
+            int conflictWork=0;
             foreach(var s in new[]{p.A,p.B})
             foreach(var other in incident[s.Id])
             {
-                if(++conflictWork>1_000_000) { plan.Miss("MEDIAL_CONFLICT_BUDGET");return true; }
+                if(++conflictWork>2048) {Hold(p.Axis.Mid,"MEDIAL_CONFLICT_BUDGET");return true;}
                 if(p==other) continue;
                 var u=p.Axis.U;
                 double x=(other.Axis.A-p.Axis.A).Dot(u), y=(other.Axis.B-p.Axis.A).Dot(u);

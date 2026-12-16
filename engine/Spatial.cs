@@ -51,26 +51,16 @@ internal sealed partial class Spatial(Plan plan)
 
     public Result Run()
     {
-        if(plan.Edges.Count>600_000) { plan.Miss("ARRANGEMENT_CAP"); return r; }
-        var edges=plan.Edges.Where(e=>e.Length>=20).ToArray();
-        var faces=Arrangement.Build(plan,edges);
-        foreach(var face in faces)
-        {
-            if(face.Ring.Length!=4) continue;
-            var a=face.Ring[0]; var b=face.Ring[1];
-            if(Math.Abs(a.U.Dot(b.U))>.001 || (a.D+face.Ring[2].D).Length>1 || (b.D+face.Ring[3].D).Length>1) continue;
-            if(Math.Max(a.Length,b.Length)>1500||Math.Min(a.Length,b.Length)<30) continue;
-            if(Math.Max(a.Length,b.Length)>2.5*Math.Min(a.Length,b.Length)) continue;
-            if(a.Length<b.Length) (a,b)=(b,a);
-            var s=new Section(face.Bounds.Mid,a.Length,b.Length,a.D.Angle*180/Math.PI,"rect",
-                string.Join("+",face.Ring.Select(e=>e.Id)));
-            plan.Sections.Add(s);
-            foreach(var e in face.Ring) muted.Add(e.Id);
-        }
+        foreach(var point in plan.IncompleteBranches) Hold(point,"LOCAL_EXPANSION_LIMIT");
+        foreach(var point in plan.UnresolvedInsertCenters) Hold(point,"LOCAL_UNSUPPORTED_INSERT");
+        Skeleton();
+        IndependentSections();
+        int before=muted.Count;
         posts.AddRange(plan.Sections.Where(s=>s.Width is >=30 and <200 && s.Depth is >=30 and <200));
         Columns();
         Density();
-        RoomsAndFences(faces);
+        plan.Info("DENSE_STROKE",muted.Count-before);
+        RoomsAndFences();
         Walls();
         EmbeddedColumns();
         ResolveRightAngles();
@@ -105,7 +95,7 @@ internal sealed partial class Spatial(Plan plan)
             bool Hit(V p)=>ix.Query(Box.Of(p,p).Grow(45)).Any(t=>!rejected.Contains(t)&&ScaledFamily(t,s)&&t.Center.Distance(p)<=45);
             var nearest=ix.Query(Box.Of(s.Center,s.Center).Grow(35000))
                 .Where(t=>t!=s && !rejected.Contains(t)&&ScaledFamily(s,t)).Take(1025).ToArray();
-            if(nearest.Length>1024) { plan.Miss("GRID_HOTSPOT"); continue; }
+            if(nearest.Length>1024) { Hold(s.Center,"GRID_HOTSPOT"); continue; }
             var axes=nearest.Select(t=>t.Center-s.Center).OrderBy(v=>v.Length).Take(14).ToArray();
             // Deterministic lattice hypotheses: two independent axes, a cell
             // witnessed by its fourth corner. No missing column is synthesized.
@@ -159,7 +149,12 @@ internal sealed partial class Spatial(Plan plan)
     void Density()
     {
         islands.AddRange(plan.Devices);
-        var strokes=plan.Edges.Where(e=>e.Length is >=20 and <1600 && !muted.Contains(e.Id)).ToArray();
+        var cols=new Index<Section>(r.Columns.Select(c=>c.Shape),s=>new(s.Center,s.Center));
+        bool Protected(Seg e)=>e.Width!=0||muted.Contains(e.Id)||
+            e.Length>=300 && (cols.Query(e.Box.Grow(800)).Any()||
+                words.Query(e.Box.Grow(600)).Any(t=>t.Opening!=null||t.Safety||t.Room)||
+                ArcNear(e.A)||ArcNear(e.B));
+        var strokes=plan.Edges.Where(e=>e.Length is >=20 and <1600 && !Protected(e));
         // Spatial density components on 500 mm cells, not raw layer names or global raster.
         var cells=strokes.GroupBy(e=>((long)Math.Floor(e.Mid.X/500),(long)Math.Floor(e.Mid.Y/500)))
             .ToDictionary(g=>g.Key,g=>g.ToArray());
@@ -177,7 +172,24 @@ internal sealed partial class Spatial(Plan plan)
             }
             if(component.Count<12||component.Count<queue.Count*1.3) continue;
             var box=Box.Around(component.SelectMany(e=>new[]{e.A,e.B}));
-            if(Math.Min(box.Size.X,box.Size.Y)<250) continue;
+            if(component.Count>8192 || Math.Max(box.Size.X,box.Size.Y)>20000)
+            {
+                // Do not turn a connected patch of exploded hatching into a
+                // plant-sized machine. Only dense cells lose recognition.
+                foreach(var group in component.GroupBy(e=>Zone.At(e.Mid)))
+                {
+                    if(group.Count()<=96) continue;
+                    Hold(group.First().Mid,"LOCAL_DENSITY_CAP");
+                    foreach(var e in group) muted.Add(e.Id);
+                }
+                continue;
+            }
+            if(Math.Min(box.Size.X,box.Size.Y)<250)
+            {
+                if(component.Count>=64)
+                    foreach(var e in component.Where(e=>e.Length<300)) muted.Add(e.Id);
+                continue;
+            }
             islands.Add(box);
             islandHull[box]=Hull.Of(component.SelectMany(e=>new[]{e.A,e.B}));
             foreach(var s in component) muted.Add(s.Id);

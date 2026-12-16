@@ -50,19 +50,19 @@ internal sealed partial class Assembly3d(Result r)
         ApplyConfidenceHolds();
         // Preserve any findings on decoded local geometry, but never
         // promote that limited analysis into a complete-source receipt.
-        if(r.Source.Loss.Count!=0) Miss("INCOMPLETE_SOURCE");
+        if(r.Source.HasFatalLoss) Miss("INCOMPLETE_SOURCE");
         bool Committed(Body a,Body b)=>a.Status=="VERIFIED"&&b.Status=="VERIFIED";
         int committed=clashes.Count(c=>Committed(c.Left,c.Right))+intrusions.Count(c=>Committed(c.Hole,c.Solid));
         return new {
             version="assembly3d.v1",scope="BLUEPRINT_PARAMETER_ENVELOPES",status=partial?"PARTIAL":"ASSESSED",
             toleranceMm=Assembly3dGeometry.Tol, maxCircularReliefMm=.08, nativeVcMesh="NOT_RUN",
-            inputCoverage=r.Source.Loss.Count==0?"COMPLETE":"PARTIAL",
+            inputCoverage=!r.Source.HasFatalLoss?"COMPLETE":"PARTIAL",
             volumes=bodies.Select(b=>b.Json()),fenceSegments=spans.Select(s=>s.Json()),
             clashes=clashes.Select(c=>new{a=c.Left.Id,b=c.Right.Id}),
             apertures=voids.Select(v=>new{ownerId=v.Hole.OwnerId,hostId=v.Host,peerHostId=v.Peer,kind=v.Kind,
                 polygonMm=v.Hole.Polygon!.Select(p=>p.XY),zMinMm=v.Hole.ZMin,zMaxMm=v.Hole.ZMax}),
             apertureIntrusions=intrusions.Select(i=>new{openingId=i.Hole.OwnerId,bodyId=i.Solid.Id}),
-            automatic3dPlacementAllowed=!partial&&heldOwners.Count==0&&committed==0&&bodies.Any(b=>b.Status=="VERIFIED")&&
+            automatic3dPlacementAllowed=!partial&&committed==0&&bodies.Any(b=>b.Status=="VERIFIED")&&
                 !r.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null),
             threeDimensionalClashes=partial?(int?)null:clashes.Count+intrusions.Count,
             committedClashes=partial?(int?)null:committed,

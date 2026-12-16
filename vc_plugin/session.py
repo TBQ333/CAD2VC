@@ -17,6 +17,7 @@ class Session:
         self._owner = threading.get_ident()
         self._job = None
         self._placed_groups = set()
+        self.skipped_assets = {}
         self._batch_groups = set()
         self._cancel_requested = False
         self._close_requested = False
@@ -60,6 +61,7 @@ class Session:
         job = EngineJob(input_path, workspace, package_dir, topview_db, **engine_options)
         self.blueprint = None
         self._auto_after_read = bool(auto)
+        self.skipped_assets = {}
         self._cancel_requested = False
         self._job = job
         self.state, self.error = "READING", None
@@ -105,6 +107,25 @@ class Session:
         self._ready()
         require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
         rows = self.blueprint.batch(group_ids, confirm=confirm)
+        self.skipped_assets = {}
+        # This runs before begin() and any mutation, on already-authorized
+        # geometry. Never catch/retry native failures after the barrier.
+        check = getattr(self.placement.host,"catalog_problem",None)
+        if callable(check) and not confirm:
+            reasons = {}
+            for row in rows:
+                if row["role"] != "equipment":
+                    continue
+                key = row["equipment"]["vcCatalogHint"]
+                if key not in reasons:
+                    reasons[key] = check(key)
+                if reasons[key]:
+                    self.skipped_assets[row["groupId"]] = reasons[key]
+            if self.skipped_assets:
+                require(all(r["role"] == "equipment" for r in rows if r["groupId"] in self.skipped_assets),
+                        "MIXED_ASSET_GROUP")
+                rows = tuple(r for r in rows if r["groupId"] not in self.skipped_assets)
+                require(bool(rows), "NO_EXACT_LOCAL_ASSET")
         self._cancel_requested = False
         self._batch_groups = {row["groupId"] for row in rows}
         require(not self._batch_groups.intersection(self._placed_groups), "GROUP_ALREADY_PLACED")
@@ -161,6 +182,10 @@ class Session:
                 if bp is None:
                     self._hud("正在取消" if self.state=="CANCELLING" else "读取 CAD", 0, 0)
                     return False
+                if (self.state == "READING" and self._auto_after_read and
+                        getattr(getattr(self.placement, "host", None), "indexing", False)):
+                    self._hud("核验本机设备索引", 0, 0)
+                    return False
                 self._job = None
                 current = self.state == "READING" and not self._close_requested and not self._cancel_requested
                 self.state = "READY" if current else "CANCELLED"
@@ -194,7 +219,7 @@ class Session:
             if done:
                 self._placed_groups.update(self._batch_groups)
                 self._batch_groups.clear()
-                self.state = "COMPLETED_WITH_ISSUES" if self.placement.last_diagnostics else "COMPLETE"
+                self.state = "COMPLETED_WITH_ISSUES" if self.placement.last_diagnostics or self.skipped_assets else "COMPLETE"
                 self._stop_ui()
                 return True
             return False

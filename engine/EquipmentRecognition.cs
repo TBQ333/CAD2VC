@@ -9,8 +9,13 @@ internal static class EquipmentRecognition
     public static void Run(Result r,string? database,bool sourceClean)
     {
         if(r.Source.DeviceOccurrences.Count==0) return;
-        var catalog=TopviewCatalog.Read(database);
-        bool clean=sourceClean && !r.Issues.Any(i=>i.Severity=="RED" && i.GroupId==null);
+        Recognize(r,TopviewCatalog.Read(database),sourceClean);
+    }
+
+    static void Recognize(Result r,TopviewCatalog catalog,bool sourceClean)
+    {
+        var obstructions=new Index<SolidRegion>(r.Source.Obstructions,s=>s.Bounds);
+        bool clean=sourceClean && !r.Source.HasFatalLoss && !r.Issues.Any(i=>i.Severity=="RED" && i.GroupId==null);
         int index=0;
         foreach(var group in r.Source.DeviceOccurrences.GroupBy(o=>o.Definition))
         {
@@ -43,6 +48,15 @@ internal static class EquipmentRecognition
                 unsure["INCONSISTENT_VARIANTS"]=group.First().Center;
                 good.Clear();
             }
+            // Shape matching is shared, but clearance belongs to each INSERT's
+            // final signed footprint. Never cache a world-space verdict by family.
+            good.RemoveAll(pair=>
+            {
+                var (o,m)=pair;
+                if(!Obstructed(o,m,obstructions)) return false;
+                unsure.TryAdd("UNRESOLVED_OBSTRUCTION",o.Center);
+                return true;
+            });
             if(good.Count>0)
             {
                 string id=r.GroupId;
@@ -53,7 +67,7 @@ internal static class EquipmentRecognition
                     var row=match.Row!;
                     V size=TurnSize(shape.Size,match.Quarter);
                     r.Equipment.Add(new($"E{r.Equipment.Count+1}",id,"VERIFIED",match.Category,
-                        shape.Center,(shape.Angle+90*match.Quarter+360)%360,size.X,size.Y,row.Height,
+                        shape.Center,Facing(shape,match),size.X,size.Y,row.Height,
                         0,row.Key,family,false,shape.Path,match.Score,match.Margin,"DIRECTED_CONTOUR",
                         [row.Mid.X*size.X/row.Size.X,row.Mid.Y*size.Y/row.Size.Y,row.Bottom]));
                 }
@@ -66,6 +80,40 @@ internal static class EquipmentRecognition
             foreach(var (reason,focus) in unsure)
                 r.Warn("AMBIGUOUS_GEOMETRY",focus,review,detail:"EQUIPMENT_UNRESOLVED:"+reason);
         }
+    }
+
+    static double Facing(EquipmentOccurrence o,Decision m)=>(o.Angle+90*m.Quarter+360)%360;
+
+    static bool Obstructed(EquipmentOccurrence o,Decision m,Index<SolidRegion> index)
+    {
+        var size=TurnSize(o.Size,m.Quarter);
+        var footprint=Assembly3dGeometry.BoxPoly(o.Center,V.Polar(Facing(o,m)*Math.PI/180),size.X,size.Y);
+        var envelope=Box.Around(footprint).Grow(Assembly3dGeometry.Tol);
+        int work=0;
+        foreach(var obstruction in index.Query(envelope))
+        {
+            if(++work>65536||Touching(footprint,obstruction.Polygon)) return true;
+        }
+        return false;
+    }
+
+    static bool Touching(V[] footprint,V[] solid)
+    {
+        // Convex SAT, including exact contact. These are containment bounds
+        // for unknown geometry; a normal material-overlap epsilon could pass
+        // a shallow incursion and must not be used as a permission threshold.
+        // Both polygon and broad-phase biases conservatively favor abstention.
+        foreach(var polygon in new[]{footprint,solid})
+        for(int i=0;i<polygon.Length;i++)
+        {
+            V side=polygon[(i+1)%polygon.Length]-polygon[i];
+            if(side.Length<1e-7) continue;
+            V axis=side.Unit.Left, origin=polygon[i];
+            double Projection(V p)=>(p-origin).Dot(axis);
+            if(footprint.Max(Projection)+Assembly3dGeometry.Tol<solid.Min(Projection) ||
+               solid.Max(Projection)+Assembly3dGeometry.Tol<footprint.Min(Projection)) return false;
+        }
+        return true;
     }
 
     static V TurnSize(V size,int q)=>q%2==0?size:new(size.Y,size.X);
@@ -184,6 +232,71 @@ internal static class EquipmentRecognition
         return total>0 ? Math.Min(1,covered/total) : 0;
     }
 
+    static bool ObstructedInstanceCheck()
+    {
+        // A genuinely decoded array/clipped block creates the uncertainty.
+        // Authored asymmetric linework yields a high-confidence, directed
+        // catalog match under 45° INSERT rotation (no handcrafted receipt).
+        Seg[] profile=[
+            new(new(-1000,-300),new(1000,-300),""),new(new(1000,-300),new(1000,300),""),
+            new(new(1000,300),new(-1000,300),""),new(new(-1000,300),new(-1000,-300),""),
+            new(new(-910,-180),new(700,-180),""),new(new(-850,-115),new(525,-115),""),
+            new(new(-770,-45),new(435,-45),""),new(new(3,49),new(830,243),"")];
+        using var compressed=new MemoryStream();
+        using(var z=new System.IO.Compression.ZLibStream(compressed,System.IO.Compression.CompressionLevel.Fastest,true))
+        using(var sink=new BinaryWriter(z))
+            foreach(var edge in profile)
+            {
+                sink.Write((short)Math.Round(edge.A.X*30)); sink.Write((short)Math.Round(edge.A.Y*30));
+                sink.Write((short)Math.Round(edge.B.X*30)); sink.Write((short)Math.Round(edge.B.Y*30));
+                sink.Write((short)0);
+            }
+        var catalog=new TopviewCatalog([new("TEST-CATALOG","conveyor",new(2000,600),default,0,700,
+            compressed.ToArray())],"INDEXED");
+        foreach(int scenario in new[]{0,1,2})
+        {
+            var doc=new ACadSharp.CadDocument(ACadSharp.ACadVersion.AC1027);
+            doc.Header.InsUnits=ACadSharp.Types.Units.UnitsType.Millimeters;
+            var device=new ACadSharp.Tables.BlockRecord("TEST_CONVEYOR");
+            var blocker=new ACadSharp.Tables.BlockRecord("UNSUPPORTED_GEOMETRY");
+            doc.BlockRecords.Add(device);
+            doc.BlockRecords.Add(blocker);
+            foreach(var edge in profile)
+                device.Entities.Add(new ACadSharp.Entities.Line(new(edge.A.X,edge.A.Y,0),new(edge.B.X,edge.B.Y,0)));
+            blocker.Entities.Add(new ACadSharp.Entities.Line(new(0,0,0),new(0,40,0)));
+            foreach(int x in new[]{4000,14000,24000})
+                doc.Entities.Add(new ACadSharp.Entities.Insert(device){InsertPoint=new(x,4000,0),Rotation=Math.PI/4});
+            void AddBlock(double x,double y)
+            {
+                var item=new ACadSharp.Entities.Insert(blocker){InsertPoint=new(x,y,0)};
+                if(scenario==1) {item.ColumnCount=2;item.ColumnSpacing=30;}
+                else item.SpatialFilter=new ACadSharp.Objects.SpatialFilter();
+                doc.Entities.Add(item);
+            }
+            if(scenario!=0)
+            {
+                AddBlock(4650,4650); // intersects rotated footprint; center remains far outside
+                AddBlock(24830,3170); // AABB overlaps, but rotated footprint definitely misses
+            }
+            var p=new Decode(true).Extract(doc);
+            var result=new Spatial(p).Run();
+            Recognize(result,catalog,true);
+            int expected=scenario==0?3:2;
+            if(p.HasFatalLoss||p.Obstructions.Count!=(scenario==0?0:2)||p.DeviceOccurrences.Count!=3||
+               result.Equipment.Count!=expected||result.Equipment.Any(e=>e.Status!="VERIFIED"||e.Score<.95 ||
+                    Math.Abs(e.Yaw-45)>.01||e.Catalog!="TEST-CATALOG")) return false;
+            if(scenario==0) continue;
+            if(!result.Equipment.Select(e=>e.Center.X).Order().Zip(new[]{14000d,24000d},
+                    (got,want)=>Math.Abs(got-want)<.01).All(v=>v)||
+               !result.Issues.Any(i=>i is {Severity:"RED",GroupId:not null,Detail:"EQUIPMENT_UNRESOLVED:UNRESOLVED_OBSTRUCTION"}
+                    &&i.Position.Distance(new(4000,4000))<.01)) return false;
+        }
+        var a=Assembly3dGeometry.BoxPoly(default,new(1,0),2000,600);
+        var contact=Assembly3dGeometry.BoxPoly(new(1050,0),new(1,0),100,100);
+        var far=Assembly3dGeometry.BoxPoly(new(1050.1,0),new(1,0),100,100);
+        return Touching(a,contact)&&!Touching(a,far);
+    }
+
     public static bool Check()
     {
         Seg[] whole=[new(default,new(500,0),"")];
@@ -192,6 +305,7 @@ internal static class EquipmentRecognition
             Coverage(whole,[split[0],split[0]],.2)==.4 && !Compatible("PALLET_AGV","agv") &&
             !Compatible("RACK","robot") && !Compatible("","agv") && !Compatible("AGV_DOCK","agv") &&
             !Compatible("BAGV_1","agv") && Compatible("AGV-021","agv") &&
-            Turn(new(4,2),3)==new V(2,-4) && TopviewCatalog.Read(null).Rows.Count==0;
+            Turn(new(4,2),3)==new V(2,-4) && TopviewCatalog.Read(null).Rows.Count==0 &&
+            ObstructedInstanceCheck();
     }
 }

@@ -7,11 +7,14 @@ using System.Text.RegularExpressions;
 
 namespace Cad2Vc;
 
-internal sealed class Decode(bool captureEquipment=false)
+internal sealed partial class Decode(bool captureEquipment=false)
 {
     readonly Plan data=new();
     readonly HashSet<ulong> active=[];
-    int budget=3_000_000;
+    // Protect against recursive expansion bombs, not the logical instance
+    // count: an ordinary plant already exceeds three million expanded items.
+    internal int BranchBudget { get; init; }=12_000_000;
+    int budget;
     const double Eps=1e-7;
     readonly record struct Frame(V Origin,V X,V Y)
     {
@@ -33,8 +36,8 @@ internal sealed class Decode(bool captureEquipment=false)
         using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
         string sha=Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
         file.Position=0;
-        int warnings=0;
-        NotificationEventHandler notify=(_,args)=>{if(args.NotificationType!=NotificationType.None) warnings++;};
+        int warnings=0, errors=0;
+        NotificationEventHandler notify=(_,args)=>{if(args.NotificationType==NotificationType.Error) errors++; else if(args.NotificationType!=NotificationType.None) warnings++;};
         CadDocument doc=Path.GetExtension(path).ToLowerInvariant() switch
         {
             ".dwg"=>DwgReader.Read(file,notify),
@@ -42,6 +45,7 @@ internal sealed class Decode(bool captureEquipment=false)
             _=>throw new InvalidDataException()
         };
         var d=new Decode(captureEquipment).Extract(doc);
+        if(errors>0) d.Miss("READER_ERROR",errors);
         if(warnings>0) d.Miss("READER_NOTIFICATION",warnings);
         return (d,sha);
     }
@@ -66,28 +70,34 @@ internal sealed class Decode(bool captureEquipment=false)
         if(depth>24) { data.Miss("DEPTH_LIMIT"); return; }
         int ordinal=0, begin=data.Edges.Count, start=data.Sections.Count;
         int labelStart=data.Labels.Count, arcStart=data.Arcs.Count, fillStart=data.Filled.Count;
-        int obstructionStart=data.Obstructions.Count, lossStart=data.Loss.Values.Sum();
+        int obstructionStart=data.Obstructions.Count, lossStart=data.MissingGeometryCount;
+        int counted=data.Count, devices=data.Devices.Count, occurrences=data.DeviceOccurrences.Count;
+        var prior=depth>0&&blockHandle!=0?new Dictionary<string,int>(data.InfoCounts):null;
         bool leaf=depth>0;
         foreach(var entity in entities)
         {
-            if(--budget<0) { data.Miss("EXPANSION_LIMIT"); return; }
+            if(depth==0) budget=BranchBudget;
+            if(--budget<0) break;
             data.Count++;
             string id=path+"/"+entity.Handle.ToString("X")+":"+ordinal++;
-            if(entity.IsInvisible || !entity.Layer.IsOn || ((int)entity.Layer.Flags&1)!=0)
+            if(Hidden(entity))
             { data.Miss("HIDDEN"); continue; }
             switch(entity)
             {
                 case Insert i:
                     leaf=false;
-                    if(i.Block==null || !string.IsNullOrEmpty(i.Block.BlockEntity.XRefPath)
-                        || ((int)i.Block.BlockEntity.Flags&12)!=0)
+                    if(Unresolved(i))
                     { data.Miss("UNRESOLVED_XREF"); continue; }
-                    if(!Flat(i.Normal)||Math.Abs(i.InsertPoint.Z)>Eps||Math.Abs(i.Block.BlockEntity.BasePoint.Z)>Eps
+                    if(!Flat(i.Normal)||Math.Abs(i.InsertPoint.Z)>Eps||Math.Abs(i.Block!.BlockEntity.BasePoint.Z)>Eps
                         ||i.IsMultiple || i.SpatialFilter!=null || i.XScale==0 || i.YScale==0)
-                    { data.Miss("UNSUPPORTED_INSERT"); continue; }
-                    if(!active.Add(i.Block.Handle)) { data.Miss("BLOCK_CYCLE"); continue; }
-                    Visit(i.Block.Entities,Ocs(w,i.Normal).Child(i),id,depth+1,i.Block.Handle,i.Block.Name);
+                    { HoldInsert(i,w,depth+1,id); continue; }
+                    if(!active.Add(i.Block!.Handle)) { data.Miss("BLOCK_CYCLE"); continue; }
+                    var child=Ocs(w,i.Normal).Child(i);
+                    if(depth>=24||!Replay(i.Block.Handle,child,id,depth+1))
+                        Visit(i.Block.Entities,child,id,depth+1,i.Block.Handle,i.Block.Name);
                     active.Remove(i.Block.Handle);
+                    if(depth==0&&budget<0)
+                        HoldInsert(i,w,1,id,truncated:true);
                     break;
                 case Solid or Hatch:
                     if(Fills.Try(entity,w.At,id,out var axis,out var reason)) data.Filled.Add(axis);
@@ -132,20 +142,44 @@ internal sealed class Decode(bool captureEquipment=false)
             }
         }
 
-        if(captureEquipment && leaf && data.Edges.Count-begin<=5000 && data.Sections.Count-start<=512)
+        if(depth>0 && budget<0)
         {
-            bool other=data.Arcs.Count!=arcStart||data.Filled.Count!=fillStart||
-                data.Obstructions.Count!=obstructionStart||data.Loss.Values.Sum()!=lossStart;
-            var occurrence=EquipmentOccurrence.Create(path,blockHandle,blockName,w.Origin,w.X,w.Y,
-                data.Edges.GetRange(begin,data.Edges.Count-begin),data.Sections.GetRange(start,data.Sections.Count-start),other);
-            if(occurrence!=null)
+            if(depth==1)
             {
-                if(data.DeviceOccurrences.Count<50000) data.DeviceOccurrences.Add(occurrence);
-                else if(!data.Loss.ContainsKey("DEVICE_OCCURRENCE_LIMIT")) data.Miss("DEVICE_OCCURRENCE_LIMIT");
+                // Roll back the recognisable portion of the truncated root
+                // INSERT as a unit. It cannot supply half a room or a false
+                // candidate. The root caller independently audits the entire
+                // definition, including undispatched geometry and references.
+                data.Miss("EXPANSION_LIMIT");
+                data.PeeledStrokes.AddRange(data.Edges.Skip(begin));
+                data.PeeledStrokes.AddRange(data.Filled.Skip(fillStart));
+                data.PeeledSections.AddRange(data.Sections.Skip(start));
+                data.Edges.RemoveRange(begin,data.Edges.Count-begin);
+                data.Filled.RemoveRange(fillStart,data.Filled.Count-fillStart);
+                data.Sections.RemoveRange(start,data.Sections.Count-start);
+                data.Labels.RemoveRange(labelStart,data.Labels.Count-labelStart);
+                data.Arcs.RemoveRange(arcStart,data.Arcs.Count-arcStart);
+                data.DeviceOccurrences.RemoveRange(occurrences,data.DeviceOccurrences.Count-occurrences);
+                data.Devices.RemoveRange(devices,data.Devices.Count-devices);
             }
+            return;
         }
-        // A dense leaf, never its enclosing container, may own internal machine strokes.
-        if(!leaf || data.Edges.Count-begin<4) return;
+
+        EquipmentOccurrence? occurrence=null;
+        void Capture()
+        {
+            if(!captureEquipment || data.Edges.Count-begin>5000 || data.Sections.Count-start>512) return;
+            bool other=data.Arcs.Count!=arcStart||data.Filled.Count!=fillStart||
+                data.Obstructions.Count!=obstructionStart||data.MissingGeometryCount!=lossStart;
+            occurrence=EquipmentOccurrence.Create(path,blockHandle,blockName,w.Origin,w.X,w.Y,
+                data.Edges.GetRange(begin,data.Edges.Count-begin),data.Sections.GetRange(start,data.Sections.Count-start),other);
+            Occurrence(occurrence);
+        }
+        if(leaf) Capture();
+        // A small containing block may incorporate motor/bolt subblocks, but
+        // never absorb an already peeled island, a room or a fence.
+        if(depth==0 || data.Edges.Count-begin<4 || data.Devices.Count!=devices ||
+            data.MissingGeometryCount!=lossStart || data.Labels.Skip(labelStart).Any(l=>l.Room||l.Safety||l.Mark)) return;
         // Repeated compact supports are a machine/rack signal even when all
         // the feet were extracted as sections before density clustering.
         var supports=data.Sections.Skip(start).Where(s=>s.Width is >=150 and <=500 && s.Depth<=500).Take(257).ToArray();
@@ -157,10 +191,21 @@ internal sealed class Decode(bool captureEquipment=false)
         var bounds=Box.Around(local.SelectMany(e=>new[]{e.A,e.B}));
         if(Math.Min(bounds.Size.X,bounds.Size.Y)<350||Math.Max(bounds.Size.X,bounds.Size.Y)>20000
             || (!rack&&local.Count(e=>e.Length<1800)<local.Count*.55)) return;
+        if(!leaf)
+        {
+            if(local.Count<12 || Math.Max(bounds.Size.X,bounds.Size.Y)>12000 ||
+                local.Any(e=>e.Width>=80||e.Length>9000) || local.Count(e=>e.Length<1800)<local.Count*.7) return;
+            // Replace minor part occurrences with one assembly candidate.
+            data.DeviceOccurrences.RemoveRange(occurrences,data.DeviceOccurrences.Count-occurrences);
+            Capture();
+            data.Info("NESTED_DEVICE");
+        }
         data.Devices.Add(bounds);
         data.DeviceFootprints[bounds]=Hull.Of(local.SelectMany(e=>new[]{e.A,e.B}));
         // Remove ownership only for role recognition; their material can
         // still obstruct a physical aperture after a machine is peeled.
+        if(prior!=null && data.Obstructions.Count==obstructionStart && templates.Count<50000)
+            SaveTemplate(blockHandle,w,depth,bounds,local,fillStart,start,occurrence,data.Count-counted,prior);
         data.PeeledStrokes.AddRange(local);
         data.PeeledStrokes.AddRange(data.Filled.Skip(fillStart));
         data.PeeledSections.AddRange(data.Sections.Skip(start));

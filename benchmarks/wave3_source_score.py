@@ -120,6 +120,18 @@ def verify_mixed_case(blueprint,truth,a):
 def score_source_probe(blueprint,truth,schema,*,alias,artifact_root):
     validate(blueprint,schema,source_sha=truth["inputSha256"],source_label=alias,artifact_root=artifact_root)
     a=source_assembly_coherent(blueprint)
+    if "sourceInfo" in truth:
+        info=truth["sourceInfo"]
+        src=blueprint["source"]
+        walls=[w for w in blueprint["walls"] if w["status"]=="VERIFIED"]
+        ok=(src.get("infoCounts",{}).get(info,0)>0 and src.get("lossCounts")=={} and
+            src.get("fatalLossCounts")=={} and a["inputCoverage"]=="COMPLETE" and a["status"]=="ASSESSED"
+            and a["automatic3dPlacementAllowed"] is True and a["committedClashes"]==0 and len(walls)==1
+            and any(v["role"]=="wall_body" and v["status"]=="VERIFIED" and v["ownerId"]==walls[0]["id"]
+                    for v in a["volumes"]))
+        return {"badge":"PASS" if ok else "BLOCK","expectedInfo":info,"actualInfoCounts":src.get("infoCounts"),
+                "coverage":a["inputCoverage"],"automatic3dPlacementAllowed":a["automatic3dPlacementAllowed"],
+                "defects":[] if ok else ["benign item lost a measured wall or pollutes the source loss ledger"]}
     if "sourceHold" in truth:
         return verify_partial_case(blueprint,truth,a)
     return verify_mixed_case(blueprint,truth,a)

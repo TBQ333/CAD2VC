@@ -14,12 +14,14 @@ import sys
 import tempfile
 import zipfile
 
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 from w5_runtime import CASES
 
 
 REPO=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(REPO/"tools"))
-from audit_packages import (AuditError,audit_dist,checked_local,file_sha,require,validated_entries)
+from audit_packages import (AuditError,audit_dist,checked_local,file_sha,read_json,require,validated_entries)
+from build_portable_packages import expected_counts,stage_cohort,verify_case
 
 OLD="dot-wave3-source-final"
 OLD_SHA="00b4d1a98e39f33c00817d9f9fb9783e4c103489a3b97847bd80645a93031ae7"
@@ -81,6 +83,17 @@ def local_process(argv,here,env,timeout):
                           timeout=timeout,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
 
 
+def checked_counts(engine_sha,stdout):
+    # Only the byte-identical Wave 5 binary may use the old denominator.
+    counts=expected_counts(engine_sha)
+    total,topology=counts["engineSelftestCount"],counts["topologySelftestCount"]
+    summaries=[x for x in stdout.splitlines() if x.startswith(b"PASS total=")]
+    tiles=[x.split(maxsplit=2)[1] for x in stdout.splitlines() if x.startswith(b"PASS topology=")]
+    require(summaries==[f"PASS total={total}".encode()] and
+            tiles==([f"topology={topology}".encode()] if topology else []),"INSTALLED_EXE_SELFTEST_COUNTS")
+    return counts
+
+
 def actual_standalone(installed,slot,env):
     """Use only installed EXE; trace no fallback to shared .NET deployment."""
     bin_=installed/"vc_plugin"/"bin"
@@ -91,7 +104,8 @@ def actual_standalone(installed,slot,env):
     proc=local_process([bin_/"CAD2VC.exe","selftest"],bin_,
                        {**env,"DOTNET_ROOT":str(invalid),"DOTNET_ROOT_X64":str(invalid),
                         "COREHOST_TRACE":"1","COREHOST_TRACEFILE":str(trace)},60)
-    require(proc.returncode==0 and b"PASS total=63" in proc.stdout,"INSTALLED_EXE_STANDALONE_SELFTEST")
+    require(proc.returncode==0,"INSTALLED_EXE_STANDALONE_SELFTEST")
+    counts=checked_counts(file_sha(bin_/"CAD2VC.exe"),proc.stdout)
     require(trace.is_file() and trace.stat().st_size<=8*1024*1024,"HOST_TRACE_MISSING")
     recorded=trace.read_text(encoding="utf-8",errors="replace").lower()
     require("using internal fxr" in recorded and "using internal hostpolicy" in recorded and
@@ -99,7 +113,7 @@ def actual_standalone(installed,slot,env):
             "hostpolicy_embedded = true" in recorded and
             "shared/microsoft.netcore.app" not in recorded.replace(chr(92),"/"),
             "UNPROVEN_INTERNAL_RUNTIME_STARTUP")
-    return {"engineSelftestCount":63,"remoteDotnetRootOrSharedFrameworkUsed":False,
+    return {**counts,"remoteDotnetRootOrSharedFrameworkUsed":False,
             "internalFxr":True,"internalEmbeddedHostPolicy":True,"hostTraceChecked":True}
 
 
@@ -176,6 +190,10 @@ def verified_fixtures(folder):
 
 def exercise(args,report_home):
     static=audit_dist(args.dist,args.engine_sha,args.catalog_sha)
+    aggregate=checked_local(args.dist/"PACKAGES_MANIFEST.json")
+    meta=read_json(aggregate.read_bytes(),"QA_COHORT")
+    engine_sha=args.engine_sha.lower()
+    cohort=stage_cohort(args.dist,engine_sha) if "sourceCohortSha256" in meta else None
     (report_home/"static.json").write_text(json.dumps(static,sort_keys=True,indent=2)+"\n",encoding="utf-8")
     python=[(checked_local(args.python311),"3.11.6"),(checked_local(args.python314),"3.14.7")]
     local_temp=checked_local(tempfile.gettempdir(),True)
@@ -216,8 +234,7 @@ def exercise(args,report_home):
                     (report_home/(what+".failure.log")).write_text(fail,encoding="utf-8")
                     raise AuditError("INSTALLED_RUNTIME_FAILED_"+what)
                 payload=json.loads(proc.stdout)
-                require(payload.get("status")=="PASS" and payload.get("caseCount")==len(CASES),
-                        "INCOMPLETE_RUNTIME_PROOF")
+                verify_case(payload,(version,edition,exact_version),engine_sha)
                 (report_home/(what+".json")).write_bytes(proc.stdout)
                 require(verify_installed(unpacked,installed,launcher)==verified,"RUNTIME_TOUCHED_INSTALL")
                 results.append({"target":version,"edition":edition,"python":exact_version,
@@ -228,7 +245,12 @@ def exercise(args,report_home):
                                 "eachAssetModelMockOnly":True})
                 print(f"INSTALLED_RUNTIME_PASS {what} cases={payload['caseCount']}",flush=True)
         require(len(results)==8,"INCOMPLETE_TARGET_MATRIX")
+        require(file_sha(aggregate)==static["manifestSha256"],"QA_SET_CHANGED")
+        if cohort is not None:
+            require(stage_cohort(args.dist,engine_sha)==cohort,"QA_COHORT_CHANGED")
         return {"schema":"cad2vc-release-runtime-audit.v1","audit":"PASS","outOfCheckout":True,
+                "sourceCohortSha256":cohort,"engineSha256":engine_sha,
+                "manifestSha256":static["manifestSha256"],"staticSha256":file_sha(report_home/"static.json"),
                 "actualFourInstalls":4,"testedTargetRuntimes":8,"charsetAndSpaces":True,"results":results,
                 "fixtureAuthority":truth,"networkDownloadsRequested":0,"networkDenyEnforced":False,
                 "installerSafety":["TAMPER_REJECTED","PLAN_NO_SIDE_EFFECT","FOREIGN_COMMAND_PRESERVED",

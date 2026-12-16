@@ -12,6 +12,12 @@ import sys
 import tempfile
 import zipfile
 
+if __package__:
+    from .audit_packages import audit_dist,checked_local,file_sha,read_json,sha_value
+else:
+    sys.path.insert(0,str(Path(__file__).resolve().parent))  # documented python -I entry point
+    from audit_packages import audit_dist,checked_local,file_sha,read_json,sha_value
+
 ROOT=Path(__file__).resolve().parent.parent
 VERSION_EDITION=tuple((v,e) for v in ("5.1","5.2") for e in ("Full","Lite"))
 DB_SHA="15a6fed457f04ae3a86405dc5a20217c06d924da0fada98c2a5d0f479f9eb494"
@@ -207,6 +213,210 @@ def package_member_paths(payload):
              re.fullmatch(r"[A-Za-z0-9_./-]+",n) for n in names),"unsafe member path")
 
 
+def out_dir(label,kind):
+    must(bool(re.fullmatch(r"[A-Za-z0-9_-]{1,32}",label)),"invalid release label")
+    output=checked_local(ROOT/"benchmarks"/"out",True)
+    return output/("cad2vc-006-"+kind+"-"+label)
+
+
+def verified_set(folder,manifest_sha):
+    # Never move a directory containing arbitrary user files or reparse points.
+    p=checked_local(folder,True)
+    names={f"CAD2VC-VC{v}-{e}-Portable.zip" for v,e in VERSION_EDITION}
+    must({x.name for x in p.iterdir()}==names|{"PACKAGES_MANIFEST.json"},"unexpected release file set")
+    m=checked_local(p/"PACKAGES_MANIFEST.json")
+    must(m.stat().st_size<=65536 and file_sha(m)==sha_value(manifest_sha),"unexpected aggregate digest")
+    top=read_json(m.read_bytes(),"AGGREGATE")
+    must(top["schema"]=="cad2vc-packages.v1","unexpected release schema")
+    rows=top["packages"]
+    must(len(rows)==4 and {r["name"] for r in rows}==names,"unexpected release rows")
+    for row in rows:
+        z=checked_local(p/row["name"])
+        must(z.stat().st_size==row["bytes"] and file_sha(z)==row["sha256"],"release archive changed")
+    return rows
+
+
+def verify_sources(candidate):
+    # A valid engine and catalog alone do not establish the plugin cohort.
+    assets=ROOT/"tools"/"portable"
+    sources={"vc_plugin/"+n:checked_local(ROOT/"vc_plugin"/n).read_bytes() for n in PLUGIN_NAMES}
+    sources["notices/ACadSharp-LICENSE.txt"]=checked_local(assets/"ACadSharp-LICENSE.txt").read_bytes()
+    for v,e in VERSION_EDITION:
+        with zipfile.ZipFile(candidate/f"CAD2VC-VC{v}-{e}-Portable.zip") as z:
+            for n,encoding in (("README_INSTALL.md","utf-8"),("Install-CAD2VC.ps1","utf-8-sig")):
+                template=checked_local(assets/n).read_text(encoding="utf-8")
+                sources[n]=template.replace("@VC_VERSION@",v).replace("@EDITION@",e).encode(encoding)
+            must(all(z.read(n)==b for n,b in sources.items()),"packaged sources differ from checkout")
+
+
+# Frozen, public synthetic Wave 5 installation oracle used by w5_runtime.py.
+# New diagnostic/pressure coverage lives in its own 006 lanes; this matrix
+# remains the inherited end-to-end non-regression gate.
+W5_TRUTH={
+    ("wall-and-door","default"): (8,True,"209dad37cc9e5eb80187d5f31146c4e9b4a8a9a4396766b322cbe58d82809131"),
+    ("w2-opening-gallery","default"): (58,True,"eea4efb0cdd0ef245d26e40cfaed403ff57cc5ef25e4bcae960757431e7cc5eb"),
+    ("w3-junctions-column","default"): (12,True,"0e9063799d7e534f7b4b0d32c1150be54c29e1a9f6c7c1b3a8978d5975c756cc"),
+    ("w3-fence-3370","default"): (33,True,"fc13ab1f464ab41a5f840fe1a5100e9aac45eafca6f0ab49e27e26774c7820e0"),
+    ("ambiguous-anonymous","default"): (0,True,"2d417a6f9f512f473757e8578504eba1e371d21af02df7e6dc53039288cb4b29"),
+    ("w3-source-no-units","default"): (0,True,"771c3946408fbd3deb08352560eab238564763b452c2967f7ac6dc0b3ddc7118"),
+    ("w3-source-xref-loss","default"): (0,True,"16f063edf35d0694d7557ff97a19953eec7297594029b00491fc0e027c2f35f8"),
+    ("w3-equipment-pose-gates","default"): (0,False,"1b8d623484d38e53447533db4a1824c668f916bcdaf68e4ed69af4e22ec63de6"),
+    ("w3-equipment-pose-gates","fixture"): (6,True,"1b8d623484d38e53447533db4a1824c668f916bcdaf68e4ed69af4e22ec63de6"),
+    ("w3-deliberately-interfering-solids","fixture"): (0,True,"632a0022e05466b1d03a3226909fe138872a4d8a3ad0f43b44ee40ce9271d134"),
+}
+W5_REFERENCE=dict(namedFixtures=9,
+                  pinnedTruthReportSha256="00b4d1a98e39f33c00817d9f9fb9783e4c103489a3b97847bd80645a93031ae7",
+                  syntheticCatalogSha256="8a93c0ce620bd699b8a864f7008ead4380b1daf1708578cf627b9bdba90579f8")
+W5_INSTALLER=["TAMPER_REJECTED","PLAN_NO_SIDE_EFFECT","FOREIGN_COMMAND_PRESERVED",
+              "BIT_EXACT_LOCAL_INSTALL","IDEMPOTENT"]
+
+
+W5_ENGINE="01ccf386620ede4d66dbb507a644abd3a081988b4dec0c3abd74c7a811e7086e"
+
+
+def expected_counts(engine_sha):
+    return {"engineSelftestCount":63,"topologySelftestCount":0} if engine_sha==W5_ENGINE else {
+        "engineSelftestCount":68,"topologySelftestCount":21}
+
+
+def source_cohort():
+    groups={"engine":("*.cs","*.csproj"),"vc_plugin":("*.py","*.svg"),"tools":("*.py",),
+            "tools/portable":("*.ps1","*.txt","*.md"),"schemas":("blueprint.v1.schema.json",),
+            "benchmarks":("*.py",)}
+    return sha(jbytes({p.relative_to(ROOT).as_posix():file_sha(checked_local(p))
+                        for folder,globs in groups.items()
+                        for pattern in globs for p in checked_local(ROOT/folder,True).glob(pattern)}))
+
+
+def stage_cohort(stage,engine_sha):
+    manifest=read_json(checked_local(stage/"PACKAGES_MANIFEST.json").read_bytes(),"COHORT")
+    expected=source_cohort()
+    must(manifest.get("engineSha256")==engine_sha and manifest.get("sourceCohortSha256")==expected,
+         "candidate differs from current frozen source cohort")
+    return expected
+
+
+def verify_case(payload,key,engine_sha):
+    version,edition,runtime=key
+    full=edition=="Full"
+    cases=payload.get("cases")
+    must(payload.get("scope")=="ISOLATED_INSTALLED_PACKAGE_HEADLESS" and
+         (payload.get("vcVersion"),payload.get("edition"),payload.get("pythonRuntime"))==key and
+         payload.get("status")=="PASS" and payload.get("engineSha256")==engine_sha and
+         payload.get("nativeVcGui")==payload.get("nativeVcmxMeshes")=="NOT_RUN" and
+         payload.get("networkBlocking")=="NOT_ENFORCED" and
+         type(cases) is list and type(payload.get("caseCount")) is int and
+         payload["caseCount"]==len(cases)==len(W5_TRUTH),"runtime evidence mismatch")
+    catalog=payload.get("catalog")
+    must(type(catalog) is dict and type(catalog.get("count")) is int and
+         catalog==({"count":DB_ROWS,"mode":"SQLITE_IMMUTABLE_READ_ONLY","sha256":DB_SHA} if full else
+                   {"count":0,"mode":"NO_CATALOG","sha256":None}),"runtime catalog mismatch")
+    cases_seen=set()
+    cleared=previews=0
+    for item in cases:
+        must(type(item) is dict,"runtime case row")
+        label=(item.get("case"),item.get("catalogMode"))
+        must(all(type(x) is str for x in label) and label in W5_TRUTH and label not in cases_seen,
+             "unexpected or duplicate signed case")
+        cases_seen.add(label)
+        count,matched,digest=W5_TRUTH[label]
+        placement=item.get("mockPlacement")
+        spawn=item.get("spawnProof")
+        fixture=label[1]=="fixture"
+        must(item.get("sourceSha256")==digest and item.get("matchedFrozenTruth") is matched and
+             type(placement) is dict and type(spawn) is dict and
+             spawn.get("selfContainedApphost") is True and spawn.get("isolatedProcessEnv") is True and
+             spawn.get("explicitCatalog") is fixture and spawn.get("argContainsCatalog") is (full or fixture),
+             "signed fixture or isolated launch mismatch")
+        must(all(type(placement.get(field)) is int for field in ("created","clearedManaged","originalsPreserved")) and
+             placement["created"]==placement["clearedManaged"]==count and placement["originalsPreserved"]==2 and
+             placement.get("autoAllowed") is bool(count) and placement.get("clearIdempotent") is True,
+             "placement, cleanup or ownership mismatch")
+        if count==0:
+            must(placement.get("blockedOrNoOp") is True,"expected explicit safe no-op")
+        if label==("w3-equipment-pose-gates","fixture"):
+            must((placement.get("assetInstances"),placement.get("catalogLoads"),placement.get("catalogClones"))==
+                 (6,1,5) and placement.get("roles")=={"equipment":6},"equipment placement proof mismatch")
+        n=item.get("svg15m")
+        must(type(n) is int and n>=0,"invalid preview count")
+        previews+=n
+        cleared+=count
+    must(cases_seen==W5_TRUTH.keys() and type(payload.get("clearedManagedCount")) is int and
+         payload["clearedManagedCount"]==cleared and type(payload.get("svg15mCount")) is int and
+         payload["svg15mCount"]==previews>0,"incomplete per-runtime results")
+    return cleared,catalog["count"]
+
+
+def verify_exercise(qa,report_sha,static,engine_sha,cohort):
+    def proof(name,expected):
+        f=checked_local(qa/name)
+        must(f.stat().st_size<=2_000_000 and file_sha(f)==sha_value(expected),"evidence hash mismatch")
+        return read_json(f.read_bytes(),"EVIDENCE")
+
+    report=proof("report.json",report_sha)
+    must(report["schema"]=="cad2vc-release-runtime-audit.v1" and report["audit"]=="PASS" and
+         report["manifestSha256"]==static["manifestSha256"] and proof("static.json",report["staticSha256"])==static
+         and report["sourceCohortSha256"]==cohort and report["engineSha256"]==engine_sha and
+         type(report["actualFourInstalls"]) is int and report["actualFourInstalls"]==4 and
+         type(report["testedTargetRuntimes"]) is int and report["testedTargetRuntimes"]==8 and
+         report.get("outOfCheckout") is True and report.get("charsetAndSpaces") is True and
+         report.get("installedCatalogModified") is False and report.get("externalCatalogSourceReadInThisHarness") is False
+         and report.get("networkDenyEnforced") is False and type(report.get("networkDownloadsRequested")) is int and
+         report["networkDownloadsRequested"]==0 and report.get("installerSafety")==W5_INSTALLER and
+         report.get("fixtureAuthority")==W5_REFERENCE and
+         all(report.get(k)=="NOT_RUN" for k in ("nativeVcGui","nativeVcmxMesh","privateDwg","ai")),
+         "unproven release cohort")
+    pending={(v,e,r) for v,e in VERSION_EDITION for r in ("3.11.6","3.14.7")}
+    standalone={**expected_counts(engine_sha),"hostTraceChecked":True,"internalEmbeddedHostPolicy":True,
+                "internalFxr":True,"remoteDotnetRootOrSharedFrameworkUsed":False}
+    must(type(report["results"]) is list,"invalid runtime matrix")
+    for row in report["results"]:
+        key=(row["target"],row["edition"],row["python"])
+        observed=row.get("standaloneExe")
+        must(all(type(k) is str for k in key) and key in pending and row["cases"]==10 and
+             type(observed) is dict and observed.keys()==standalone.keys() and
+             all(type(observed[k]) is type(v) and observed[k]==v for k,v in standalone.items()) and
+             row.get("eachAssetModelMockOnly") is True,"runtime matrix mismatch")
+        pending.remove(key)
+        count,catalog_rows=verify_case(proof("-".join(key)+".json",row["evidenceSha256"]),key,engine_sha)
+        must(type(row.get("clearedManaged")) is int and row["clearedManaged"]==count and
+             type(row.get("catalogRows")) is int and row["catalogRows"]==catalog_rows,"runtime aggregate mismatch")
+    must(not pending,"missing runtime results")
+
+
+def promote(args):
+    # Windows rename never overwrites an existing destination. Each directory
+    # rename is atomic; dist may be briefly absent, but never a mixed release.
+    must(os.name=="nt","Windows promotion only")
+    stage=out_dir(args.promote,"stage")
+    backup=out_dir(args.promote,"backup")
+    qa=out_dir(args.promote,"qa")
+    dist=ROOT/"dist"
+    must(not os.path.lexists(backup),"backup already exists")
+    engine_sha=sha_value(args.engine_sha)
+    must(engine_sha!=W5_ENGINE,"old Wave 5 engine is not a CAD2VC-006 release")
+    cohort=stage_cohort(stage,engine_sha)
+    static=audit_dist(stage,engine_sha,DB_SHA)
+    verify_exercise(qa,args.report_sha,static,engine_sha,cohort)
+    verify_sources(stage)
+    verified_set(dist,args.previous_sha)
+    rows=verified_set(stage,args.manifest_sha)
+    must(static["manifestSha256"]==sha_value(args.manifest_sha) and source_cohort()==cohort,"stale candidate")
+    os.rename(dist,backup)
+    try:
+        verified_set(backup,args.previous_sha)
+        os.rename(stage,dist)
+        try:
+            verified_set(dist,args.manifest_sha)
+        except BaseException:
+            os.rename(dist,stage)
+            raise
+    except BaseException:
+        os.rename(backup,dist)
+        raise
+    return rows
+
+
 def build(args):
     cache_path,db=read_cache(args.topview_db)
     exe=local(args.engine_exe,"file")
@@ -230,6 +440,13 @@ def build(args):
     installer=(root/"Install-CAD2VC.ps1").read_text(encoding="utf-8")
     instructions=(root/"README_INSTALL.md").read_text(encoding="utf-8")
     dst=ROOT/"dist"
+    cohort=None
+    if getattr(args,"stage",None) is not None:
+        digest=sha_value(args.engine_sha)
+        must(digest!=W5_ENGINE and sha(engine)==digest,"unexpected published engine")
+        cohort=source_cohort()
+        dst=out_dir(args.stage,"stage")
+        dst.mkdir()  # never reuse stale or partial output
     if not dst.exists():
         must(not dst.is_symlink(),"dist link forbidden")
         dst.mkdir()
@@ -257,7 +474,11 @@ def build(args):
             package_rows.append(dict(name=name,vcVersion=version,edition=edition,
                                      bytes=(work/name).stat().st_size,sha256=sha((work/name).read_bytes())))
         aggregate="PACKAGES_MANIFEST.json"
-        (work/aggregate).write_bytes(jbytes(dict(schema="cad2vc-packages.v1",packages=package_rows)))
+        top=dict(schema="cad2vc-packages.v1",packages=package_rows)
+        if cohort is not None:
+            must(source_cohort()==cohort,"source cohort changed during staging")
+            top.update(engineSha256=digest,sourceCohortSha256=cohort)
+        (work/aggregate).write_bytes(jbytes(top))
         paths=[row["name"] for row in package_rows]+[aggregate]
         _no_sidecars(cache_path)
         must(sha(cache_path.read_bytes())==DB_SHA,"catalog changed during build")
@@ -286,12 +507,27 @@ def build(args):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--engine-exe",required=True,type=Path)
-    p.add_argument("--topview-db",required=True,type=Path)
-    p.add_argument("--runtime-notice-dir",required=True,type=Path)
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--stage",metavar="LABEL",help="fresh benchmarks/out/cad2vc-006-stage-LABEL")
+    mode.add_argument("--promote",metavar="LABEL",help="require w5_eval --run cad2vc-006-qa-LABEL; retain old set in cad2vc-006-backup-LABEL")
+    p.add_argument("--engine-exe",type=Path)
+    p.add_argument("--topview-db",type=Path)
+    p.add_argument("--runtime-notice-dir",type=Path)
+    p.add_argument("--engine-sha")
+    p.add_argument("--previous-sha",help="current dist aggregate SHA256")
+    p.add_argument("--manifest-sha",help="staged aggregate SHA256")
+    p.add_argument("--report-sha",help="w5_eval report SHA256")
     args=p.parse_args()
+    inputs=(args.engine_exe,args.topview_db,args.runtime_notice_dir)
+    proofs=(args.previous_sha,args.manifest_sha,args.report_sha)
+    if args.promote is not None:
+        if any(inputs) or not all(proofs) or not args.engine_sha:
+            p.error("promotion requires only engine, previous, manifest and report SHA256 arguments")
+    elif not all(inputs) or any(proofs) or (args.stage is not None)!=(args.engine_sha is not None):
+        p.error("require engine-exe, topview-db, runtime-notice-dir; specify --stage and --engine-sha together")
     try:
-        for row in build(args):
+        rows=promote(args) if args.promote is not None else build(args)
+        for row in rows:
             print(row["name"],row["bytes"],row["sha256"])
     except (ValueError,TypeError,KeyError,struct.error,OSError,sqlite3.Error,zipfile.BadZipFile) as err:
         # Only our static validation errors may be shown; external failures

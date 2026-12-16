@@ -24,6 +24,18 @@ internal sealed record EquipmentOccurrence(string Path, ulong Definition, string
         }
         foreach(var s in sections)
         {
+            if(s.Shape=="circle")
+            {
+                // Retain bearings/holes without inventing corners. Local
+                // cardinal extrema keep the diameter even on rotated INSERTs.
+                var c=Local(s.Center);
+                double radius=s.Width*.5;
+                if(!c.Valid||!double.IsFinite(radius)||radius<=0) return null;
+                int sides=Math.Clamp(4*(int)Math.Ceiling(Math.PI/(4*Math.Acos(1-Math.Min(.25/radius,1)))),16,128);
+                for(int k=0;k<sides;k++)
+                    profile.Add(new(c+V.Polar(Math.Tau*k/sides)*radius,c+V.Polar(Math.Tau*((k+1)%sides)/sides)*radius,s.Id));
+                continue;
+            }
             if(s.Shape!="rect") return null;
             var a=V.Polar(s.Yaw*Math.PI/180);
             V i=a*(s.Width*.5), j=a.Left*(s.Depth*.5);

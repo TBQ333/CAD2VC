@@ -11,6 +11,7 @@ internal sealed class Clearance(Plan plan)
     readonly Index<Section> sections=new(plan.Sections.Concat(plan.PeeledSections),s=>
         s.Shape=="circle"?Box.Of(s.Center,s.Center).Grow(s.Width/2):Box.Around(Outline(s)));
     readonly Index<SolidRegion> fills=new(plan.Obstructions,s=>s.Bounds);
+    readonly Index<Plan.LeafCopy> copies=new(plan.LeafCopies,c=>c.Bounds);
     int work;
 
     static V[] Stroke(Seg e)
@@ -30,12 +31,13 @@ internal sealed class Clearance(Plan plan)
     bool Take()
     {
         if(work<Limit) {work++;return true;}
-        if(work==Limit) {plan.Miss("CLEARANCE_BUDGET");work++;}
+        if(work==Limit) {plan.Info("CLEARANCE_BUDGET");work++;}
         return false;
     }
 
     public bool Blocked(V origin,V u,double lo,double hi,double half,IReadOnlySet<string>? glazing=null)
     {
+        work=0; // exhaustion vetoes this aperture only
         if(hi-lo<=2*Tol||half<=Tol) return true;
         V v=u.Left;
         var left=origin+u*lo; var right=origin+u*hi;
@@ -78,6 +80,8 @@ internal sealed class Clearance(Plan plan)
             }
             else if(Poly(Outline(p))) return true;
         }
+        foreach(var copy in copies.Query(bounds))
+            if(!Take()||copy.Material.Value.Blocked(origin-copy.Shift,u,lo,hi,half)) return true;
         foreach(var fill in fills.Query(bounds))
         {
             if(!Take()||Poly(fill.Polygon)) return true;

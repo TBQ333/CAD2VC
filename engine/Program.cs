@@ -38,7 +38,7 @@ internal static class Program
             string? topview=options.GetValueOrDefault("--topview-db");
             var (plan,sha)=Decode.FilePlan(input,topview!=null);
             var result=new Spatial(plan).Run();
-            EquipmentRecognition.Run(result,topview,plan.Loss.Count==0&&
+            EquipmentRecognition.Run(result,topview,!plan.HasFatalLoss&&
                 !result.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null));
             var assembly=new Assembly3d(result).Run();
             var bounds=plan.Extents;
@@ -91,8 +91,8 @@ internal static class Program
         {
             schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.3.0",units="mm",
             source=new { fileName=alias,sha256=sha,entityCount=p.Count,elapsedMs=ms,insUnits=p.InsUnits,
-                boundsMm=new[]{b.Min.X,b.Min.Y,b.Max.X,b.Max.Y},coverage=p.Loss.Count==0?"COMPLETE":"PARTIAL",
-                lossCounts=p.Loss,modelSpaceOnly=true, deviceIslands=p.Devices.Count },
+                boundsMm=new[]{b.Min.X,b.Min.Y,b.Max.X,b.Max.Y},coverage=!p.HasFatalLoss?"COMPLETE":"PARTIAL",
+                lossCounts=p.Loss,fatalLossCounts=p.Loss,infoCounts=p.InfoCounts,modelSpaceOnly=true, deviceIslands=p.Devices.Count },
             placement3D="BLUEPRINT_PARAMETER_ENVELOPES",requiresReview=true,assembly3d=assembly,
             groups=r.Groups.Select(g=>new{id=g.Id,kind=g.Kind,label=g.Label,status=g.Status,memberCount=g.MemberCount,
                 evidence=g.Evidence,svgSliceRelPath=paths.GetValueOrDefault(g.Id)}),

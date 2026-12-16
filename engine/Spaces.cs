@@ -9,28 +9,42 @@ internal sealed partial class Spatial
 
     // A virtual chord closes only a topological search. It is never a physical
     // member. Only a matching hinge or two jamb posts can witness an opening.
-    void RoomsAndFences(List<Face> faces)
+    void RoomsAndFences()
     {
-        var strokes=plan.Edges.Where(e=>e.Length>=300&&!muted.Contains(e.Id)).ToArray();
+        // Count before allocating a BVH or probing arcs. An exploded dense
+        // zone must not multiply cost for every unrelated door/fence.
+        var owners=new Dictionary<Zone,int>();
+        bool Candidate(Seg e)=>e.Length>=300&&!muted.Contains(e.Id);
+        foreach(var e in plan.Edges)
+        {
+            if(!Candidate(e)) continue;
+            var tile=Zone.At(e.Mid);
+            if((owners[tile]=owners.GetValueOrDefault(tile)+1)==2049) Quarantine(tile);
+        }
+        var hot=new Index<Box>(quarantined.Select(z=>z.Area.Grow(.05)),b=>b);
+        var strokes=plan.Edges.Where(e=>Candidate(e)&&(quarantined.Count==0||!hot.Query(e.Box).Any())).ToArray();
         var nearby=new Index<Seg>(strokes,e=>e.Box);
         var postIx=new Index<Section>(posts,p=>new(p.Center,p.Center));
         Section? Anchor(V p)=>postIx.Query(Box.Of(p,p).Grow(120))
             .Where(s=>s.Center.Distance(p)<=s.Width*.65+5)
             .OrderBy(s=>s.Center.Distance(p)).ThenByDescending(s=>s.Width).FirstOrDefault();
         bool Post(V p)=>Anchor(p)!=null;
-        long bridgeLookups=0;
+        var bridgeVisits=new Dictionary<Zone,int>();
         HashSet<(V,V)> seen=[];
-        bool capped=false;
+
         foreach(var s in strokes)
         {
-            if(capped) break;
+            var owner=Zone.At(s.Mid);
+            if(bridgeVisits.GetValueOrDefault(owner)>32000) continue;
+            bool capped=false;
             foreach(var (p,u) in new[]{(s.A,s.U*(-1)),(s.B,s.U)})
             {
                 if(!Post(p)&&!ArcNear(p)) continue;
                 Seg? chord=null;
                 foreach(var t in nearby.Query(Box.Of(p,p+u*5000).Grow(5)))
                 {
-                    if(++bridgeLookups>1_000_000) {capped=true; break;}
+                    int visits=bridgeVisits[owner]=bridgeVisits.GetValueOrDefault(owner)+1;
+                    if(visits>32000) {Hold(s.Mid,"BRIDGE_BUDGET");capped=true; break;}
                     if(t==s||Math.Abs(t.U.Cross(u))>.01) continue;
                     foreach(var q in new[]{t.A,t.B})
                     {
@@ -48,14 +62,13 @@ internal sealed partial class Spatial
                 }
             }
         }
-        if(capped) { plan.Miss("BRIDGE_BUDGET"); bridges.Clear(); }
-        if(bridges.Count>0 || islands.Count>0 || muted.Count>0)
-            faces=Arrangement.Build(plan,[..strokes,..bridges]);
+
+        var faces=Arrangement.Build([..strokes,..bridges],Quarantine);
         var islandIx=new Index<int>(Enumerable.Range(0,islands.Count),i=>islands[i]);
         var colIx=new Index<Result.Column>(r.Columns,s=>new(s.Shape.Center,s.Shape.Center));
         var reserved=new HashSet<(V,V)>();
         HashSet<string> assigned=[];
-        long deviceWork=0;
+
         foreach(var face in faces.OrderBy(f=>f.Area))
         {
             if(face.Area<1e6 || face.Ring.Length>2048) continue;
@@ -72,7 +85,7 @@ internal sealed partial class Spatial
                 else r.Warn(mark?"FLOOR_MARKING":"TRANSPORT_ENVELOPE",face.Bounds.Mid,null,"INFO");
                 continue;
             }
-            int device=-1;
+            int device=-1, deviceWork=0;
             var inside=islandIx.Query(face.Bounds).Where(i=>face.Inside(islands[i].Mid)).ToArray();
             foreach(int i in inside)
             {
@@ -83,11 +96,13 @@ internal sealed partial class Spatial
                 foreach(var s in actual)
                 for(int k=0;k<hull.Length;k++)
                 {
-                    if(++deviceWork>1_000_000) {plan.Miss("ISLAND_BOUNDARY_BUDGET");return;}
+                    if(++deviceWork>1_000_000) {Hold(face.Bounds.Mid,"ISLAND_BOUNDARY_BUDGET"); break;}
                     clearance=Math.Min(clearance,Hull.Distance(s,new(hull[k],hull[(k+1)%hull.Length],"")));
                 }
+                if(deviceWork>1_000_000) break;
                 if(clearance is >=399.99 and <=2800.01) { device=i; break; }
             }
+            if(deviceWork>1_000_000) {foreach(var s in actual) markings.Add(s.Id);continue;}
             if(inside.Length>0 && !room)
             {
                 bool rhythm=actual.Any(e=>
@@ -168,12 +183,13 @@ internal sealed partial class Spatial
     bool ArcVisit()
     {
         if(++arcLookups<=1_000_000) return true;
-        if(arcLookups==1_000_001) plan.Miss("HINGE_BUDGET");
+        if(arcLookups==1_000_001) plan.Info("HINGE_BUDGET");
         return false;
     }
 
     bool ArcNear(V p)
     {
+        arcLookups=0;
         foreach(var tree in arcPoints)
         foreach(var a in tree.Query(Box.Of(p,p).Grow(350)))
         {
@@ -185,6 +201,7 @@ internal sealed partial class Spatial
 
     Sweep? Hinge(V p,V q,double radius)
     {
+        arcLookups=0;
         double gap=p.Distance(q);
         foreach(var (a,b) in new[]{(p,q),(q,p)})
         foreach(var sweep in arcPoints[0].Query(Box.Of(a,a).Grow(radius)))

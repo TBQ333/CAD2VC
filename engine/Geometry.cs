@@ -98,7 +98,7 @@ internal sealed record Sweep(V Center,double Radius,V End1,V End2,string Id);
 internal sealed record Label(V At,bool Room,bool Mark,bool Safety,bool Transport,string Id,
     string? Opening=null,double Sill=0,double? Height=null);
 
-internal sealed class Plan
+internal sealed partial class Plan
 {
     public readonly List<Seg> Edges=[];
     public readonly List<Section> Sections=[];
@@ -113,7 +113,32 @@ internal sealed class Plan
     public readonly List<Section> PeeledSections=[];
     public readonly Dictionary<string,int> Loss=[];
     public int Count, InsUnits;
-    public void Miss(string reason,int count=1) => Loss[reason]=Loss.GetValueOrDefault(reason)+count;
+    // Only irrecoverable source loss belongs in the legacy blocking ledger.
+    // Noise counts are independent of whether they occurred inside an INSERT.
+    public readonly Dictionary<string,int> InfoCounts=[];
+    public int MissingGeometryCount { get; private set; }
+    public bool HasFatalLoss => Loss.Count!=0;
+    public void Info(string reason,int count=1)
+    {
+        if(count>0) InfoCounts[reason]=checked(InfoCounts.GetValueOrDefault(reason)+count);
+    }
+    public void Miss(string reason,int count=1)
+    {
+        if(count<=0) return;
+        if(reason is "HIDDEN" or "DEGENERATE" or "OTHER_ARC" or "BULGE" or "EMPTY_POLYLINE"
+            or "VARIABLE_WIDTH" or "UNSUPPORTED_ENTITY_OR_PLANE"
+            or "READER_NOTIFICATION" || reason.StartsWith("FILL_",StringComparison.Ordinal))
+        { Info(reason,count); return; }
+        MissingGeometryCount=checked(MissingGeometryCount+count);
+        // A discarded occurrence/tile cannot certify its own shape. Keep other
+        // instances. Unrecoverable truncation must use a distinct fatal code.
+        if(reason is "UNSUPPORTED_INSERT" or "EXPANSION_LIMIT" or "DEVICE_OCCURRENCE_LIMIT" or "GRID_HOTSPOT"
+           or "ISSUE_LIMIT" or "GROUP_LIMIT" or "LOCAL_DENSITY_CAP")
+        { Info(reason,count); return; }
+        // Fail closed for UNKNOWN_UNITS, UNRESOLVED_XREF, BLOCK_CYCLE, DEPTH_LIMIT,
+        // READER_ERROR and any unclassified global loss or incomplete safety pass.
+        Loss[reason]=checked(Loss.GetValueOrDefault(reason)+count);
+    }
     public Box Extents => Box.Around(Edges.SelectMany(s=>new[]{s.A,s.B})
         .Concat(Sections.Select(s=>s.Center)).Concat(Labels.Select(t=>t.At))
         .Concat(Devices.SelectMany(s=>new[]{s.Min,s.Max})).Concat(Filled.SelectMany(e=>new[]{e.A,e.B})).Concat(Obstructions.SelectMany(e=>new[]{e.Bounds.Min,e.Bounds.Max})));

@@ -28,12 +28,14 @@ def unresolved_far_xref():
 
 def acquisition_notification():
     c=_source_case("w3-source-reader-loss","READER_NOTIFICATION")
+    c.truth["sourceInfo"]=c.truth.pop("sourceHold")["atLeastLoss"]
     c.dxf.omit_root_dictionary=True
     return c
 
 
 def rejected_elevated_source():
     c=_source_case("w3-source-elevated-loss","UNSUPPORTED_ENTITY_OR_PLANE")
+    c.truth["sourceInfo"]=c.truth.pop("sourceHold")["atLeastLoss"]
     c.dxf.line3d((65000,48000,312),(71800,51500,899))
     return c
 

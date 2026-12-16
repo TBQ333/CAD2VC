@@ -13,18 +13,23 @@ internal sealed partial class Spatial
 
     void Gaps()
     {
+        // Below, a wall opening requires an independent swing arc or
+        // typed label. Unmarked post gates are solved in RoomsAndFences,
+        // before Gaps; this fast path must not govern those gates.
+        if(plan.Arcs.Count==0&&!plan.Labels.Any(l=>l.Opening!=null)) return;
         var walls=new Index<Result.Wall>(r.Walls,w=>w.Edge.Box);
         var lines=new Index<Seg>(plan.Edges,e=>e.Box);
         HashSet<(string,string)> used=[];
-        long work=0;
+
         foreach(var w in r.Walls)
         foreach(var (a,u) in new[]{(w.Edge.A,w.Edge.U*(-1)),(w.Edge.B,w.Edge.U)})
         {
+            int work=0;
             Result.Wall? next=null;
             double gross=5001;
             foreach(var other in walls.Query(Box.Of(a,a+u*5000).Grow(30)))
             {
-                if(++work>1_000_000) {plan.Miss("GAP_BUDGET");return;}
+                if(++work>65536) {Hold(a,"GAP_BUDGET");break;}
                 if(w==other||Math.Abs(u.Cross(other.Edge.U))>.001) continue;
                 foreach(var b in new[]{other.Edge.A,other.Edge.B})
                 {
@@ -34,7 +39,7 @@ internal sealed partial class Spatial
                     gross=t; next=other;
                 }
             }
-            if(next==null||gross>5000||used.Contains((next.Id,w.Id))) continue;
+            if(work>65536||next==null||gross>5000||used.Contains((next.Id,w.Id))) continue;
             used.Add((w.Id,next.Id));
             var b2=a+u*gross;
             var mid=(a+b2)*.5;
@@ -51,7 +56,7 @@ internal sealed partial class Spatial
             var jambA=new List<Seg>();var jambB=new List<Seg>();var glazing=new List<Seg>();
             foreach(var s in lines.Query(Box.Of(a,b2).Grow(half+20)))
             {
-                if(++work>1_000_000) {plan.Miss("GAP_BUDGET");return;}
+                if(++work>65536) {Hold(a,"GAP_BUDGET");break;}
                 if(s.Width!=0) continue; // a profile is physical material, never a symbolic witness
                 double t0=(s.A-a).Dot(u), t1=(s.B-a).Dot(u);
                 double y0=(s.A-a).Dot(normal), y1=(s.B-a).Dot(normal);
@@ -68,6 +73,7 @@ internal sealed partial class Spatial
                     glazing.Add(s);
             }
 
+            if(work>65536) continue;
             bool glass=kind=="window"&&mark!.Sill>0&&glazing.Count==2&&
                 Math.Abs((glazing[0].Mid-glazing[1].Mid).Dot(normal))>=5&&
                 Math.Abs((glazing[0].Mid+glazing[1].Mid-mid*2).Dot(normal))<=.1;

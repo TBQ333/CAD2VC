@@ -1,5 +1,4 @@
 """Native VC Python 3 command. Installed as a command, not run as a script."""
-import json
 import os
 from pathlib import Path
 import sys
@@ -101,7 +100,8 @@ class Panel:
         self._buttons, self._bindings = [], []
         self._fields = {}
         self._view_token = object()
-        self.session = Session(Placement(VcHost(app, self._asset_index())),
+        self._host = VcHost(app)
+        self.session = Session(Placement(self._host),
                                _Timer(WinTimer(), self.refresh, lambda:self._view_token), ProgressHud(),
                                opener=lambda p: os.startfile(os.fspath(p)))
         self._close_callback = self.on_panel_cancel
@@ -109,6 +109,7 @@ class Panel:
         for key, label, value in (
                 ("drawing", "原始 DWG/DXF 本机路径", ""),
                 ("topview", "可选顶视库覆盖（空白优先包内库）", ""),
+                ("assets", "可选本机资产索引 JSON（空白自动发现）", ""),
                 ("group", "结构组 ID（确认或撤销）", ""),
                 ("issue", "问题号（相机与局部 SVG）", ""),
                 ("status", "CAD2VC 状态", "就绪；请填原始图纸路径"),
@@ -144,22 +145,6 @@ class Panel:
             return "CAD2VC 操作未通过安全校验"
         return "CAD2VC 暂未执行：" + value
 
-    def _asset_index(self):
-        p = self.root/"config"/"asset_index.json"
-        if not p.exists():
-            return {}
-        try:
-            with self._safe(p).open("rb") as f:
-                raw = f.read(2*1024*1024+1)
-            obj = json.loads(raw) if len(raw) <= 2*1024*1024 else None
-            if not isinstance(obj, dict) or len(obj) > 10000:
-                return {}
-            # VcHost validates the individual path immediately before load.
-            return {k:v for k,v in obj.items() if isinstance(k,str) and isinstance(v,str)
-                    and len(k) <= 150 and len(v) <= 1024}
-        except (ValueError, OSError):
-            return {}
-
     def _workspace(self):
         local = os.environ.get("LOCALAPPDATA")
         if not local:
@@ -178,7 +163,11 @@ class Panel:
         drawing = self.value("drawing")
         if not drawing:
             raise self._err("SELECT_DWG_OR_DXF")
-        self.session.start(drawing, self._workspace(), self.root, self.value("topview") or None, auto=auto)
+        home = self._workspace()
+        self.session.start(drawing, home, self.root, self.value("topview") or None, auto=auto)
+        if auto and hasattr(self._host,"index_local") and (self.value("topview") or
+                (self.root/"cache"/"prebuilt_topview.sqlite").is_file()):
+            self._host.index_local(self.root,self.value("assets"),home)
 
     def auto(self):
         # A path string is not an identity. Even a previously analysed file
@@ -201,7 +190,10 @@ class Panel:
             groups, issues = bp.groups, bp.issues
             gp = ["{} {}".format(k,v["status"]) for k,v in list(groups.items())[:10]]
             ip = ["{} {}".format(k,v["code"]) for k,v in list(issues.items())[:10]]
-            self._fields["overview"].Value = "{} 组 / {} 问题：".format(len(groups),len(issues)) + " | ".join(gp+ip)
+            skipped = self.session.skipped_assets
+            note = ("未放置 {} 设备组：".format(len(skipped)) +
+                    "；".join("{} {}".format(g,x) for g,x in list(skipped.items())[:8]) + "。") if skipped else ""
+            self._fields["overview"].Value = note + "{} 组 / {} 问题：".format(len(groups),len(issues)) + " | ".join(gp+ip)
 
     def on_panel_cancel(self, *_):
         self._view_token = None

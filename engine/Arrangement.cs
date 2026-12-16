@@ -19,7 +19,7 @@ internal static class Arrangement
 {
     // Split at true crossings, T endpoints and collinear overlaps. Edge pairing
     // still uses original source endpoints so near misses can't extend a wall.
-    public static List<Face> Build(Plan plan,Seg[] edges)
+    public static List<Face> Build(Seg[] edges,Action<Spatial.Zone> hold)
     {
         var tree=new Index<int>(Enumerable.Range(0,edges.Length),i=>edges[i].Box);
         var cuts=new Dictionary<int,List<double>>();
@@ -30,30 +30,42 @@ internal static class Arrangement
             if(!cuts.TryGetValue(i,out var list)) cuts[i]=list=[];
             list.Add(t);
         }
-        long visits=0;
-        for(int i=0;i<edges.Length;i++)
+        // Each source belongs to exactly one 4 m work tile. The AABB tree
+        // supplies its full halo, including lines whose midpoint is remote.
+        // Never clip to tile edges: cuts and welded endpoints are global.
+        // A hot tile may lose its own graph, not earlier/later plant zones.
+        var failed=new HashSet<Spatial.Zone>();
+        foreach(var tile in Enumerable.Range(0,edges.Length).GroupBy(i=>Spatial.Zone.At(edges[i].Mid)))
         {
-            var a=edges[i]; var u=a.U;
-            foreach(int j in tree.Query(a.Box.Grow(.01)))
+            int visits=0;
+            if(tile.Count()>2048) {failed.Add(tile.Key);continue;}
+            foreach(int i in tile)
             {
-                if(j<=i) continue;
-                if(++visits>4_000_000) { plan.Miss("TOPOLOGY_BUDGET"); return []; }
-                var b=edges[j]; var v=b.U; var p=b.A-a.A;
-                double det=u.Cross(v);
-                if(Math.Abs(det)<1e-9)
+                var a=edges[i]; var u=a.U;
+                foreach(int j in tree.Query(a.Box.Grow(.01)))
                 {
-                    if(Math.Abs(p.Cross(u))>.01) continue;
-                    Cut(i,p.Dot(u)); Cut(i,(b.B-a.A).Dot(u));
-                    Cut(j,-p.Dot(v)); Cut(j,(a.B-b.A).Dot(v));
+                    if(j<=i) continue;
+                    if(++visits>32768) {failed.Add(tile.Key);break;}
+                    var b=edges[j]; var v=b.U; var p=b.A-a.A;
+                    double det=u.Cross(v);
+                    if(Math.Abs(det)<1e-9)
+                    {
+                        if(Math.Abs(p.Cross(u))>.01) continue;
+                        Cut(i,p.Dot(u)); Cut(i,(b.B-a.A).Dot(u));
+                        Cut(j,-p.Dot(v)); Cut(j,(a.B-b.A).Dot(v));
+                    }
+                    else
+                    {
+                        double t=p.Cross(v)/det, s=p.Cross(u)/det;
+                        if(t<-.01||s<-.01||t>a.Length+.01||s>b.Length+.01) continue;
+                        Cut(i,t); Cut(j,s);
+                    }
                 }
-                else
-                {
-                    double t=p.Cross(v)/det, s=p.Cross(u)/det;
-                    if(t<-.01||s<-.01||t>a.Length+.01||s>b.Length+.01) continue;
-                    Cut(i,t); Cut(j,s);
-                }
+                if(failed.Contains(tile.Key)) break;
             }
         }
+        foreach(var tile in failed) hold(tile);
+        var unsafeAreas=new Index<Box>(failed.Select(t=>t.Area.Grow(.05)),b=>b);
 
         var nodes=new Dictionary<(long,long),List<V>>();
         var coords=new Dictionary<V,List<Seg>>();
@@ -78,6 +90,7 @@ internal static class Arrangement
         for(int i=0;i<edges.Length;i++)
         {
             var edge=edges[i]; var a=edge.A;
+            if(failed.Count!=0 && unsafeAreas.Query(edge.Box).Any()) continue;
             if(cuts.TryGetValue(i,out var list))
             {
                 list.Sort();

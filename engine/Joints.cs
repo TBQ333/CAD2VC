@@ -52,7 +52,12 @@ internal sealed partial class Spatial
             var t=r.Walls[a].Edge; var s=r.Walls[b].Edge;
             if(Math.Abs(t.U.Dot(s.U))>1e-7) continue;
             if(Math.Abs(t.U.X)<Math.Abs(s.U.X)) { (a,b)=(b,a); (t,s)=(s,t); }
-            if(s.Length<=t.Width) {r.Warn("SHORT_JOINT",p);continue;}
+            if(s.Length<=t.Width)
+            {
+                foreach(var group in list.Select(i=>r.Walls[i].GroupId).Distinct())
+                    r.Warn("AMBIGUOUS_GEOMETRY",p,group,detail:"SHORT_JOINT");
+                continue;
+            }
             Seg Cap(Seg e,double delta)=>e.A==p? e with {A=e.A-e.U*delta}:e with {B=e.B+e.U*delta};
             r.Walls[a]=r.Walls[a] with { Edge=Cap(t,s.Width/2) };
             r.Walls[b]=r.Walls[b] with { Edge=Cap(s,-t.Width/2) };
