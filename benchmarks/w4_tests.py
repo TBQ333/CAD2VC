@@ -108,28 +108,200 @@ class BlueprintAndSession(unittest.TestCase):
         self.assertEqual(s.clear(),existing+1)
         h.assert_originals(before)
 
-    def test_automatic_scanning_cached_per_host_and_override_does_not_fall_back(self):
+    def test_requested_index_zero_scans_no_fallback_and_only_matching_zip_open(self):
         from unittest.mock import patch
         from vc_plugin import vc_host
         with tempfile.TemporaryDirectory(dir=OUT) as scratch:
             root=Path(scratch)
+            local=root/"local"
+            cache=local/"CAD2VC"/"5.2"
+            cache.mkdir(parents=True)
+            installed=root/"5.2"/"vc_plugin"
+            installed.mkdir(parents=True)
+            package_config=installed/"config"
+            package_config.mkdir()
+            asset=root/"asset-01.vcmx"
+            with zipfile.ZipFile(asset,"w") as z:
+                z.writestr("model.xml",'<M><Property name="VCID">asset-01</Property>'
+                           '<Property name="ModelType">Component</Property></M>')
+                z.writestr("component.rsc",b"STUB")
+                z.writestr("component.dat",b"STUB")
+            source=cache/"asset_index.json"
+            listed=[{"path":str(root/f"never-open-{n}.vcmx"),"vcid":f"not-requested-{n}"} for n in range(24775)]
+            listed.append({"path":str(asset),"vcid":"asset-01"})
+            source.write_text(json.dumps({"schema":3,"assets":listed}),encoding="utf-8")
             h=vc_host.VcHost(None,core=object(),features=object(),geometry=object())
-            with patch.object(vc_host,"_asset_roots",return_value=()) as known, \
-                    patch.object(vc_host,"discover_assets",return_value={"model":root/"cache"}) as search:
-                for _ in range(2):
-                    h.index_local(root/"5.2"/"vc_plugin","",root)
-                    h._worker.join(10)
-                    self.assertEqual(h._assets,{"model":root/"cache"})
-                known.assert_called_once_with(("5.2",))
-                search.assert_called_once()
-                h.index_local(root,root/"does-not-exist.json",root)
-                h._worker.join(10)
-                self.assertEqual(h._assets,{})
-                self.assertEqual(h.catalog_problem("model"),"MISSING_ASSET")
-                search.assert_called_once()
+            with patch.dict(vc_host.os.environ,{"LOCALAPPDATA":str(local),"PUBLIC":str(root/"no-catalog")}), \
+                    patch.object(vc_host.os,"scandir",side_effect=AssertionError("forbidden enumeration")), \
+                    patch.object(vc_host,"read_asset_index",wraps=vc_host.read_asset_index) as read, \
+                    patch.object(h,"_validate_model",wraps=h._validate_model) as check, \
+                    patch.object(vc_host.VcHost,"_validate_model",wraps=vc_host.VcHost._validate_model) as work:
+                self.assertFalse(h.index_local(installed,"",root))
+                self.assertFalse(h.indexing)
+                self.assertIsNone(h._worker)
+                self.assertEqual(h.asset_stats,dict(requested=0,opened=0,verified=0,duration_ms=0,timed_out=False))
+                read.assert_not_called()
+                work.assert_not_called()
+                self.assertTrue(h.index_local(installed,"",root,("VCID:{ASSET-01}","missing")))
+                h._worker.join(5)
+                self.assertFalse(h.indexing)
+                self.assertEqual(h._assets,{"asset-01":asset})
+                self.assertEqual(work.call_count,1)
+                self.assertEqual((h.asset_stats["requested"],h.asset_stats["opened"],h.asset_stats["verified"]),(2,1,1))
+                self.assertIsNone(h.catalog_problem("asset-01"))
+                self.assertEqual(h.catalog_problem("missing"),"MISSING_ASSET")
+                self.assertEqual(h.catalog_problem("not-requested-1"),"MISSING_ASSET")
+                check.assert_not_called()  # no UI-thread re-open
+                self.assertEqual(work.call_count,1)
+                self.assertTrue(h.index_local(installed,root/"nonexistent.json",root,("asset-01",)))
+                h._worker.join(5)
+                self.assertFalse(h.indexing)
+                self.assertEqual(h.catalog_problem("asset-01"),"MISSING_ASSET")
+                self.assertEqual(work.call_count,1)
+                h.cancel_index()
+                self.assertFalse(h.index_local(installed,"",root,()))
+                self.assertFalse(h._assets)
 
-    def test_scoped_catalog_discovery_and_schema3_no_alias_or_blind_import(self):
-        from vc_plugin.vc_host import VcHost,discover_assets,read_asset_index
+    def test_asset_lookup_timeout_does_not_block_cancel_or_spawn_duplicates(self):
+        import threading
+        from unittest.mock import patch
+        from vc_plugin import vc_host
+        with tempfile.TemporaryDirectory(dir=OUT) as scratch:
+            root=Path(scratch)
+            begin,finish=threading.Event(),threading.Event()
+            def delayed(*_):
+                begin.set()
+                finish.wait(5)
+                return {"a":str(root/"never-probe.vcmx")}
+            h=vc_host.VcHost(None,core=object(),features=object(),geometry=object())
+            with patch.object(vc_host,"read_asset_index",side_effect=delayed) as read, \
+                    patch.object(vc_host.time,"monotonic",return_value=100.) as clock:
+                self.assertTrue(h.index_local(root,root/"a.json",root,("a",)))
+                try:
+                    self.assertTrue(begin.wait(2))
+                    worker=h._worker
+                    clock.return_value=100.+vc_host._INDEX_SECONDS+.1
+                    self.assertFalse(h.indexing)
+                    self.assertTrue(h.asset_stats["timed_out"])
+                    self.assertEqual(h.catalog_problem("a"),"MISSING_ASSET")
+                    self.assertFalse(h.index_local(root,root/"b.json",root,("b",)))
+                    self.assertIs(h._worker,worker)
+                    read.assert_called_once()
+                finally:
+                    finish.set()
+                    h._worker.join(5)
+                self.assertFalse(h.indexing)
+                self.assertFalse(h._assets)
+
+    def test_cancelled_scope_resolution_never_opens_zip_or_leaks_to_next_generation(self):
+        from unittest.mock import patch
+        from vc_plugin import vc_host
+        with tempfile.TemporaryDirectory(dir=OUT) as scratch:
+            root=Path(scratch)
+            entered,release=threading.Event(),threading.Event()
+            opened=[]
+            def stale_open(*_):
+                opened.append(True)
+                raise ValueError
+            old=SimpleNamespace(open=stale_open)
+            replacement=root/"new.vcmx"
+            replacement.write_bytes(b"strictly synthetic")
+            def locate(_index,key,_allow):
+                if key=="old":
+                    entered.set()
+                    release.wait(5)
+                    return old
+                return replacement
+            h=vc_host.VcHost(None,core=object(),features=object(),geometry=object())
+            with patch.object(vc_host,"read_asset_index",side_effect=lambda _,ids,_live:{k:k for k in ids}), \
+                    patch.object(vc_host,"_selected_asset",side_effect=locate), \
+                    patch.object(vc_host.VcHost,"_validate_model") as attest:
+                self.assertTrue(h.index_local(root,root/"source.json",root,("old",)))
+                try:
+                    self.assertTrue(entered.wait(2))
+                    h.cancel_index()
+                    self.assertFalse(h.index_local(root,root/"source.json",root,("new",)))
+                    self.assertFalse(h.indexing)
+                finally:
+                    release.set()
+                    h._worker.join(5)
+                self.assertFalse(h._assets)
+                attest.assert_not_called()
+                self.assertFalse(opened)
+                self.assertTrue(h.index_local(root,root/"source.json",root,("new",)))
+                h._worker.join(5)
+                self.assertFalse(h.indexing)
+                self.assertEqual(h._assets,{"new":replacement})
+                self.assertEqual(h.catalog_problem("old"),"MISSING_ASSET")
+                attest.assert_called_once()
+
+    def test_deadline_preserves_prior_asset_but_never_verifies_next_or_writes_cache(self):
+        from unittest.mock import patch
+        from vc_plugin import vc_host
+        with tempfile.TemporaryDirectory(dir=OUT) as scratch:
+            root=Path(scratch)
+            entered,release=threading.Event(),threading.Event()
+            rows={}
+            for key in ("a","b","c"):
+                p=root/(key+".vcmx")
+                p.write_bytes(b"strictly synthetic")
+                rows[key]=p
+            def attest(_stream,key,_suffix):
+                if key=="b":
+                    entered.set()
+                    release.wait(5)
+                if key=="c":
+                    self.fail("deadline worker entered a second asset")
+            h=vc_host.VcHost(None,core=object(),features=object(),geometry=object())
+            with patch.object(vc_host,"read_asset_index",side_effect=FileNotFoundError), \
+                    patch.object(vc_host,"_official_catalogs",return_value=rows), \
+                    patch.object(vc_host,"_asset_cache_home",return_value=root), \
+                    patch.object(vc_host,"_save_owned_cache") as save, \
+                    patch.object(vc_host.VcHost,"_validate_model",side_effect=attest) as proof, \
+                    patch.object(vc_host.time,"monotonic",return_value=100.) as clock:
+                self.assertTrue(h.index_local(root/"5.2"/"vc_plugin","",root,tuple(rows)))
+                try:
+                    self.assertTrue(entered.wait(2))
+                    clock.return_value=100.+vc_host._INDEX_SECONDS+.1
+                    self.assertFalse(h.indexing)
+                    self.assertEqual(h._assets,{"a":rows["a"]})
+                    self.assertTrue(h.asset_stats["timed_out"])
+                    self.assertEqual(h.asset_stats["opened"],2)
+                finally:
+                    release.set()
+                    h._worker.join(5)
+                self.assertEqual([call.args[1] for call in proof.call_args_list],["a","b"])
+                self.assertIsNone(h.catalog_problem("a"))
+                self.assertEqual(h.catalog_problem("b"),"MISSING_ASSET")
+                save.assert_not_called()
+
+    def test_cache_cancelled_while_rechecking_never_replaces_owned_target(self):
+        from unittest.mock import patch
+        from vc_plugin import vc_host
+        with tempfile.TemporaryDirectory(dir=OUT) as scratch:
+            root=Path(scratch)
+            target=vc_host._cache_path(root,"5.2")
+            vc_host._save_owned_cache(target,"5.2",{"old":root/"old.vcmx"})
+            original=target.read_bytes()
+            valid=True
+            reads=0
+            original_read=vc_host._bounded_read
+            def delayed_read(path,limit):
+                nonlocal valid,reads
+                raw=original_read(path,limit)
+                reads+=1
+                if reads==2:
+                    valid=False
+                return raw
+            with patch.object(vc_host,"_bounded_read",side_effect=delayed_read), \
+                    patch.object(vc_host.os,"replace",side_effect=AssertionError("late cache replacement")):
+                vc_host._save_owned_cache(target,"5.2",{"new":root/"new.vcmx"},lambda:valid)
+            self.assertEqual(reads,2)
+            self.assertEqual(target.read_bytes(),original)
+            self.assertFalse(target.with_suffix(".lock").exists())
+
+    def test_scoped_catalog_schema3_no_alias_or_blind_import(self):
+        from vc_plugin.vc_host import VcHost,read_asset_index
         with tempfile.TemporaryDirectory(dir=OUT) as scratch:
             root=Path(scratch)
             def model(name,vcid,kind="Component"):
@@ -141,29 +313,100 @@ class BlueprintAndSession(unittest.TestCase):
                     z.writestr("component.dat",b"STUB")
                 return path
             good=model("中文 设备.vcmx","VCID:{ASSET-42}")
-            model("asset-42.vcmx","wrong-identity")
-            model("another.vcmx","WRONG-IDENTITY")
-            model("guid","cache-model")
-            model("layout.vcmx","layout","Layout")
-            (root/"bad.vcmx").write_bytes(b"PK invalid")
+            wrong=model("looks-right.vcmx","wrong-identity")
+            layout=model("layout.vcmx","layout","Layout")
+            unsupported=model("bad", "bare")
             cfg=root/"asset_index.json"
-            cfg.write_text(json.dumps({"schema":3,"assets":[{"path":str(good),"vcid":"asset-42"}]}))
-            self.assertEqual(read_asset_index(cfg),{"asset-42":str(good)})
-            index=discover_assets([root])
-            self.assertEqual(index,{"asset-42":good,"wrong-identity":None,"cache-model":root/"guid"})
+            cfg.write_text(json.dumps({"schema":3,"assets":[
+                {"path":str(good),"vcid":"asset-42"},{"path":str(wrong),"vcid":"fake"},
+                {"path":str(layout),"vcid":"layout"},{"path":str(unsupported),"vcid":"bare","is_deprecated":True},
+                {"path":str(good),"vcid":"ambiguous"},{"path":str(wrong),"vcid":"ambiguous"}]}),encoding="utf-8")
+            self.assertEqual(read_asset_index(cfg,{"asset-42"}),{"asset-42":str(good)})
             h=VcHost(None,core=object(),features=object(),geometry=object())
-            h.index_local(root,cfg,root)
-            h._worker.join(10)
+            h.index_local(root,cfg,root,("asset-42","missing","fake","layout","bare","ambiguous"))
+            h._worker.join(5)
             self.assertFalse(h.indexing)
             self.assertIsNone(h.catalog_problem("asset-42"))
             self.assertEqual(h.catalog_problem("missing"),"MISSING_ASSET")
+            self.assertEqual(h.catalog_problem("fake"),"UNVERIFIED_ASSET")
+            self.assertEqual(h.catalog_problem("layout"),"UNVERIFIED_ASSET")
+            self.assertEqual(h.catalog_problem("bare"),"MISSING_ASSET")
+            self.assertEqual(h.catalog_problem("ambiguous"),"AMBIGUOUS_ASSET")
             model(good.name,"replaced")
+            h.index_local(root,cfg,root,("asset-42",))
+            h._worker.join(5)
+            self.assertFalse(h.indexing)
             self.assertEqual(h.catalog_problem("asset-42"),"UNVERIFIED_ASSET")
             cfg.write_text('{"a":"x","a":"y"}')
             with self.assertRaises(ValueError):
                 read_asset_index(cfg)
             cfg.write_text(json.dumps({"VCID:{A}":"first","a":"second"}))
             self.assertEqual(read_asset_index(cfg),{"a":None})
+
+    def test_official_catalog_local_only_and_incremental_owned_schema3_cache(self):
+        from unittest.mock import patch
+        from xml.etree import ElementTree as ET
+        from vc_plugin import vc_host
+        with tempfile.TemporaryDirectory(dir=OUT) as scratch:
+            root=Path(scratch)
+            public=root/"public"
+            local=root/"local"
+            managed=local/"CAD2VC"
+            managed.mkdir(parents=True)
+            base=public/"Documents"/"Visual Components"/"5.2"
+            ec=base/".eCat"
+            ec.mkdir(parents=True)
+            models=base/"Models"/"Components"
+            models.mkdir(parents=True)
+            installed=root/"5.2"/"vc_plugin"
+            installed.mkdir(parents=True)
+            asset=models/"精确 工艺.vcmx"
+            with zipfile.ZipFile(asset,"w") as z:
+                z.writestr("model.xml",'<M><Property name="VCID">exact-a</Property>'
+                           '<Property name="ModelType">Component</Property></M>')
+                z.writestr("component.rsc",b"STUB")
+                z.writestr("component.dat",b"STUB")
+            tree=ET.Element("Components")
+            for vcid,url,kind in (
+                ("exact-a",asset.as_uri(),"Component"),
+                ("remote","https://vendor.invalid/resource","Component"),
+                ("outside",(root/"outside.vcmx").as_uri(),"Component"),
+                ("queried",asset.as_uri()+"?a=b","Component"),
+                ("layout",asset.as_uri(),"Layout"),
+                ("ambiguous",asset.as_uri(),"Component"),
+                ("ambiguous",(models/"another.vcmx").as_uri(),"Component"),
+            ):
+                comp=ET.SubElement(tree,"VcmComponent")
+                for n,v in (("VcId",vcid),("File",url),("ModelType",kind),("IsDeprecated","false")):
+                    ET.SubElement(comp,n).text=v
+            ET.ElementTree(tree).write(ec/"catalog.xml",encoding="utf-8",xml_declaration=True)
+            h=vc_host.VcHost(None,core=object(),features=object(),geometry=object())
+            with patch.dict(vc_host.os.environ,{"LOCALAPPDATA":str(local),"PUBLIC":str(public)}), \
+                    patch.object(vc_host,"discover_assets",side_effect=AssertionError("automatic recursive scan")):
+                self.assertTrue(h.index_local(installed,"",root,("exact-a","remote","outside","queried","layout","ambiguous")))
+                h._worker.join(5)
+                self.assertFalse(h.indexing)
+                self.assertEqual(h._assets,{"exact-a":asset})
+                self.assertEqual(h.asset_stats["opened"],1)
+                self.assertEqual(h.catalog_problem("ambiguous"),"AMBIGUOUS_ASSET")
+                for k in ("remote","outside","queried","layout"):
+                    self.assertEqual(h.catalog_problem(k),"MISSING_ASSET")
+                saved=vc_host._cache_path(managed,"5.2")
+                entry=json.loads(saved.read_bytes())
+                self.assertEqual(entry["schema"],3)
+                self.assertEqual(entry["assets"],[{"vcid":"exact-a","path":str(asset)}])
+                # Warm lookup reads JSON and still attests the exact requested
+                # archive; a cache is not proof after a model is replaced.
+                with patch.object(vc_host,"_official_catalogs",side_effect=AssertionError("unnecessary XML lookup")):
+                    self.assertTrue(h.index_local(installed,"",root,("exact-a",)))
+                    h._worker.join(5)
+                    self.assertIsNone(h.catalog_problem("exact-a"))
+                    self.assertEqual(h.asset_stats["opened"],1)
+                sentinel=b'{"owner":"another app"}'
+                saved.write_bytes(sentinel)
+                vc_host._save_owned_cache(saved,"5.2",{"exact-a":asset})
+                self.assertEqual(saved.read_bytes(),sentinel)
+                self.assertFalse(saved.with_suffix(".lock").exists())
 
     def test_confirm_one_preview_group_undo_red_isolated_never_touches_other(self):
         s,h,t,hud,_,raw=self.loaded("rooms-vs-5s")

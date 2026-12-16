@@ -83,18 +83,22 @@ def local_process(argv,here,env,timeout):
                           timeout=timeout,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
 
 
-def checked_counts(engine_sha,stdout):
+def checked_counts(engine_sha,stdout,profile="006"):
     # Only the byte-identical Wave 5 binary may use the old denominator.
-    counts=expected_counts(engine_sha)
+    counts=expected_counts(engine_sha,profile)
     total,topology=counts["engineSelftestCount"],counts["topologySelftestCount"]
     summaries=[x for x in stdout.splitlines() if x.startswith(b"PASS total=")]
     tiles=[x.split(maxsplit=2)[1] for x in stdout.splitlines() if x.startswith(b"PASS topology=")]
+    cad007=[x for x in stdout.splitlines() if x.startswith(b"PASS cad007=")]
+    extra=counts.get("cad007SelftestCount")
     require(summaries==[f"PASS total={total}".encode()] and
-            tiles==([f"topology={topology}".encode()] if topology else []),"INSTALLED_EXE_SELFTEST_COUNTS")
+            tiles==([f"topology={topology}".encode()] if topology else []) and
+            cad007==([f"PASS cad007={extra}".encode()] if extra is not None else []),
+            "INSTALLED_EXE_SELFTEST_COUNTS")
     return counts
 
 
-def actual_standalone(installed,slot,env):
+def actual_standalone(installed,slot,env,profile="006"):
     """Use only installed EXE; trace no fallback to shared .NET deployment."""
     bin_=installed/"vc_plugin"/"bin"
     require(sorted(x.name for x in bin_.iterdir())==["CAD2VC.exe"],"ENGINE_BIN_NOT_SINGLE_FILE")
@@ -105,7 +109,7 @@ def actual_standalone(installed,slot,env):
                        {**env,"DOTNET_ROOT":str(invalid),"DOTNET_ROOT_X64":str(invalid),
                         "COREHOST_TRACE":"1","COREHOST_TRACEFILE":str(trace)},60)
     require(proc.returncode==0,"INSTALLED_EXE_STANDALONE_SELFTEST")
-    counts=checked_counts(file_sha(bin_/"CAD2VC.exe"),proc.stdout)
+    counts=checked_counts(file_sha(bin_/"CAD2VC.exe"),proc.stdout,profile)
     require(trace.is_file() and trace.stat().st_size<=8*1024*1024,"HOST_TRACE_MISSING")
     recorded=trace.read_text(encoding="utf-8",errors="replace").lower()
     require("using internal fxr" in recorded and "using internal hostpolicy" in recorded and
@@ -193,7 +197,10 @@ def exercise(args,report_home):
     aggregate=checked_local(args.dist/"PACKAGES_MANIFEST.json")
     meta=read_json(aggregate.read_bytes(),"QA_COHORT")
     engine_sha=args.engine_sha.lower()
-    cohort=stage_cohort(args.dist,engine_sha) if "sourceCohortSha256" in meta else None
+    profile=args.release_profile
+    require(meta.get("releaseProfile","006")==profile and (profile!="007" or "sourceCohortSha256" in meta),
+            "WRONG_RELEASE_PROFILE")
+    cohort=stage_cohort(args.dist,engine_sha,profile) if "sourceCohortSha256" in meta else None
     (report_home/"static.json").write_text(json.dumps(static,sort_keys=True,indent=2)+"\n",encoding="utf-8")
     python=[(checked_local(args.python311),"3.11.6"),(checked_local(args.python314),"3.14.7")]
     local_temp=checked_local(tempfile.gettempdir(),True)
@@ -218,7 +225,7 @@ def exercise(args,report_home):
             extract(archive,edition,package["sha256"],unpacked)
             env=isolated_env(slot)
             installed,launcher,verified=install(unpacked,slot,version,edition,env)
-            runtime_proof=actual_standalone(installed,slot,env)
+            runtime_proof=actual_standalone(installed,slot,env,profile)
             print(f"INSTALL_PASS {version} {edition}",flush=True)
             for executable,exact_version in python:
                 what=f"{version}-{edition}-{exact_version}"
@@ -247,9 +254,9 @@ def exercise(args,report_home):
         require(len(results)==8,"INCOMPLETE_TARGET_MATRIX")
         require(file_sha(aggregate)==static["manifestSha256"],"QA_SET_CHANGED")
         if cohort is not None:
-            require(stage_cohort(args.dist,engine_sha)==cohort,"QA_COHORT_CHANGED")
+            require(stage_cohort(args.dist,engine_sha,profile)==cohort,"QA_COHORT_CHANGED")
         return {"schema":"cad2vc-release-runtime-audit.v1","audit":"PASS","outOfCheckout":True,
-                "sourceCohortSha256":cohort,"engineSha256":engine_sha,
+                "sourceCohortSha256":cohort,"engineSha256":engine_sha,"releaseProfile":profile,
                 "manifestSha256":static["manifestSha256"],"staticSha256":file_sha(report_home/"static.json"),
                 "actualFourInstalls":4,"testedTargetRuntimes":8,"charsetAndSpaces":True,"results":results,
                 "fixtureAuthority":truth,"networkDownloadsRequested":0,"networkDenyEnforced":False,
@@ -272,6 +279,7 @@ def main(argv=None):
     parser.add_argument("--engine-sha",required=True)
     parser.add_argument("--catalog-sha",required=True)
     parser.add_argument("--run",required=True)
+    parser.add_argument("--release-profile",choices=("006","007"),default="006")
     args=parser.parse_args(argv)
     require(os.name=="nt" and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",args.run) is not None,
             "WRONG_ENVIRONMENT_OR_RUN_ID")

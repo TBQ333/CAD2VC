@@ -134,7 +134,11 @@ internal sealed partial class Spatial
         {
             if(Conflicts(p))
             {
-                if(uncertain.Add(p.A.Id)) r.Local("AMBIGUOUS_MULTI_RAIL",p.Axis.Mid);
+                if(uncertain.Add(p.A.Id))
+                {
+                    plan.Info("MULTI_RAIL_WITNESS");
+                    Hold(p.Axis.Mid,"AMBIGUOUS_MULTI_RAIL");
+                }
                 uncertain.Add(p.B.Id);
                 continue;
             }
@@ -142,7 +146,8 @@ internal sealed partial class Spatial
             if(!groups.TryGetValue(p.A.Id,out var members)) groups[p.A.Id]=members=[];
             members.Add(new("","",p.Axis,"medial_axis_double",[p.A.Id,p.B.Id]));
         }
-        foreach(var members in groups.Values)
+        ConsolidateWallSupports(groups);
+        foreach(var members in groups.Values.Where(m=>m.Count>0))
         {
             string id=r.GroupId;
             foreach(var w in members) r.Walls.Add(w with {Id=$"W{r.Walls.Count+1}",GroupId=id});
@@ -150,6 +155,7 @@ internal sealed partial class Spatial
                 [members[0].SourceKind,"measured_common_support","height_unconfirmed"],members[0].Edge.Mid));
         }
         HashSet<(V,V)> emitted=[];
+        var measured=new Index<Result.Wall>(r.Walls,w=>w.Edge.Box.Grow(w.Edge.Width*.5+.1));
         foreach(var (face,kind) in rooms)
         {
             if(kind=="forbidden") continue;
@@ -159,7 +165,23 @@ internal sealed partial class Spatial
             {
                 if(s.Id[0]=='~'||!Structural(s)||structural.Contains(s.Id)||uncertain.Contains(s.Id)||!emitted.Add((s.A,s.B))) continue;
                 emitted.Add((s.B,s.A));
+                if(measured.Query(s.Box.Grow(.1)).Any(w=>SameSupport(w.Edge,s,true)))
+                {plan.Info("WALL_BOUNDARY_ALREADY_MEASURED");continue;}
                 r.Walls.Add(new($"W{r.Walls.Count+1}",id,s with {Width=200},kind,[s.Id]));
+            }
+            // A large mixed face sometimes has nothing left except tiny
+            // serrated cuts through already measured double rails. Those
+            // residuals are not independent single-line room walls.
+            if(r.Walls.Count-before>=4 && face.Ring.Any(s=>structural.Contains(s.Id)) &&
+                r.Walls.Skip(before).All(w=>w.Edge.Length<600) &&
+                r.Walls.Skip(before).Any(w=>measured.Query(w.Edge.Box).Any(m=>
+                    Assembly3dGeometry.Intersects(Assembly3dGeometry.Rect(m.Edge.A,m.Edge.B,m.Edge.Width),
+                        Assembly3dGeometry.Rect(w.Edge.A,w.Edge.B,w.Edge.Width)))))
+            {
+                plan.Info("MIXED_ROOM_FRAGMENT",r.Walls.Count-before);
+                r.Walls.RemoveRange(before,r.Walls.Count-before);
+                r.Local("BROKEN_ROOM_BOUNDARY",face.Bounds.Mid,"wall_loop");
+                continue;
             }
             if(r.Walls.Count>before)
                 r.Groups.Add(new(id,"wall_loop","闭合房间边界",r.Walls.Count-before,

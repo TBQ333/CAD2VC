@@ -23,8 +23,12 @@ def card_rect(client, work, dpi):
     return right - margin - width, bottom - tabs - margin - height, width, height
 
 
-def caption(done, total):
+def caption(done, total, *, steps=False):
+    if steps and total and 0 <= done <= total:
+        return f"装配进度 {done:,} / {total:,} 步   ·   {100 * done // total}%", done / total
     count = f"已落位 {done:,}"
+    if not total and not done:
+        return "后台处理中   ·   可取消", None
     if not total or total < done:
         return count + " 件   ·   进行中", None
     return f"{count} / {total:,} 件   ·   {100 * done // total}%", done / total
@@ -201,7 +205,7 @@ class ProgressHud:
                     self.hwnd = None
                     raise OSError("unable to mark HUD ownership")
                 self._last = None
-            frame = (rect, str(stage)[:100], *caption(done, total))
+            frame = (rect, str(stage)[:100], *caption(done, total, steps=stage != "装配"))
             if frame != self._last:
                 api.paint(self.hwnd, *frame)
                 if self._last is None:

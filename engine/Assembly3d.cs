@@ -31,6 +31,7 @@ internal sealed partial class Assembly3d(Result r)
     readonly List<(Body Hole,Body Solid)> intrusions=[];
     readonly List<string> issues=[];
     readonly HashSet<string> heldOwners=[];
+    readonly HashSet<(string Support,string Dependent)> structureDependencies=[];
     bool partial;
     long trimWork;
     const int Cap=200000;
@@ -51,6 +52,7 @@ internal sealed partial class Assembly3d(Result r)
         // Preserve any findings on decoded local geometry, but never
         // promote that limited analysis into a complete-source receipt.
         if(r.Source.HasFatalLoss) Miss("INCOMPLETE_SOURCE");
+        CertifyPreviews();
         bool Committed(Body a,Body b)=>a.Status=="VERIFIED"&&b.Status=="VERIFIED";
         int committed=clashes.Count(c=>Committed(c.Left,c.Right))+intrusions.Count(c=>Committed(c.Hole,c.Solid));
         return new {

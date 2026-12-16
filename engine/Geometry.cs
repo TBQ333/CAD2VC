@@ -108,6 +108,11 @@ internal sealed partial class Plan
     public readonly Dictionary<Box,V[]> DeviceFootprints=[];
     public readonly List<Seg> Filled=[];
     public readonly List<SolidRegion> Obstructions=[];
+    public readonly Dictionary<string,Section> SolidPostCandidates=[];
+    // The source post is material everywhere else, including unrelated gates,
+    // plant equipment, walls and columns. Only the same fence endpoint owns it.
+    public bool OwnPost(SolidRegion obstruction,Seg edge)=>SolidPostCandidates.TryGetValue(obstruction.Id,out var p)&&
+        (p.Center.Distance(edge.A)<=.03||p.Center.Distance(edge.B)<=.03);
     public readonly List<EquipmentOccurrence> DeviceOccurrences=[];
     public readonly List<Seg> PeeledStrokes=[];
     public readonly List<Section> PeeledSections=[];

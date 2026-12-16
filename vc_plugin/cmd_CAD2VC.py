@@ -1,8 +1,11 @@
 """Native VC Python 3 command. Installed as a command, not run as a script."""
+from itertools import islice
 import os
 from pathlib import Path
 import sys
 import stat
+import threading
+import time
 
 import vcCore as vc
 
@@ -36,15 +39,72 @@ def _path():
     raise RuntimeError("CAD2VC_INSTALL_PATH")
 
 
+class _RunLog:
+    """UI-thread phase metrics only. No input paths, IDs, raw exceptions or text from CAD."""
+
+    def __init__(self, path, safe):
+        self.path, self.safe = path, safe
+        self.started = time.monotonic()
+        self.previous = None
+        self.seen = set()
+        self.failed = False
+
+    def record(self, event, *, once=False, **counts):
+        if self.failed or (once and event in self.seen):
+            return
+        self.seen.add(event)
+        elapsed = round((time.monotonic() - self.started) * 1000)
+        row = "{} ms={} tid={} ".format(event, elapsed, threading.get_native_id())
+        try:
+            row += " ".join("{}={}".format(k, int(v)) for k, v in counts.items())
+            if os.path.lexists(self.path):
+                self.safe(self.path)
+            # Append only; do not follow or write through a user hard link.
+            with self.path.open("ab") as out:
+                before = os.fstat(out.fileno())
+                if before.st_nlink != 1 or not os.path.samestat(before, self.safe(self.path).lstat()):
+                    raise OSError("LOG_IDENTITY")
+                out.write((row + "\n").encode("utf-8"))
+        except Exception:
+            self.failed = True
+
+    def progress(self, s, host):
+        state, stage = s.state, ""
+        done = total = 0
+        if state in ("READING", "PLACING"):
+            stage = s.status_stage
+        if state == "PLACING":
+            done, total = s.placement.stage_progress
+        if s.engine_ms or s.blueprint is not None or s.index_demand:
+            self.record("ENGINE_DONE", once=True, engine_ms=s.engine_ms)
+        tag = (state, stage, done // 25, bool(done))
+        if self.previous == tag:
+            return
+        self.previous = tag
+        stats = getattr(host, "asset_stats", {}) if s.index_demand else {}
+        if state in ("PLACING", "COMPLETE", "COMPLETED_WITH_ISSUES") and s.placement.progress[0]:
+            self.record("FIRST_PLACE", once=True, count=s.placement.progress[0])
+        self.record(state + (" " + stage if stage else ""), steps=done, total_steps=total,
+                    index_ms=s.index_ms, requested=s.index_demand, opened=stats.get("opened", 0),
+                    verified=stats.get("verified", 0), timed_out=stats.get("timed_out", False))
+        if state in ("COMPLETE", "COMPLETED_WITH_ISSUES", "FAILED", "CANCELLED"):
+            self.record("MANAGED", **s.placement.managed_counts())
+
+
 class _Timer:
-    def __init__(self, native, refresh, view_key):
+    def __init__(self, native, refresh, view_key, fail):
+        self.fail = fail
         self.native = native
+        self.native.on_error = lambda: self.fail("TIMER_DISPATCH_FAILED")
         self.refresh = refresh
         self.view_key = view_key
         self.callback = None
         self._generation = None
+        self.on_tick = None
 
     def start(self, callback, interval_ms=30):
+        if self.callback is not None:
+            raise RuntimeError("timer already active")
         view = self.view_key()
         previous_generation = self._generation
         generation = object()
@@ -54,11 +114,16 @@ class _Timer:
             if self.callback is not tick or view is None or self.view_key() is not view:
                 return
             try:
+                if self.on_tick:
+                    self.on_tick()
                 return callback()
-            finally:
-                # A terminal tick may stop itself. Publish its final state
-                # once, unless closure or rearming superseded this view.
+            except BaseException:
                 if self._generation is generation and self.view_key() is view:
+                    self.fail("TIMER_CALLBACK_FAILED")
+            finally:
+                # Publish both terminal and rearmed (read -> placement)
+                # states. Never update a closed or replacement view.
+                if self.view_key() is view:
                     self.refresh()
 
         def abandon():
@@ -100,20 +165,25 @@ class Panel:
         self._buttons, self._bindings = [], []
         self._fields = {}
         self._view_token = object()
+        self._overview_key = self._overview_text = self._preview_bp = None
+        self._log = None
         self._host = VcHost(app)
         self.session = Session(Placement(self._host),
-                               _Timer(WinTimer(), self.refresh, lambda:self._view_token), ProgressHud(),
+                               _Timer(WinTimer(), self.refresh, lambda: self._view_token,
+                                      self._failed), ProgressHud(),
                                opener=lambda p: os.startfile(os.fspath(p)))
+        self.session.timer.on_tick = lambda: self._record("FIRST_UI_TICK", once=True)
         self._close_callback = self.on_panel_cancel
         self.panel.setOnCancel(self._close_callback)
         for key, label, value in (
                 ("drawing", "原始 DWG/DXF 本机路径", ""),
                 ("topview", "可选顶视库覆盖（空白优先包内库）", ""),
-                ("assets", "可选本机资产索引 JSON（空白自动发现）", ""),
+                ("assets", "本机资产索引 JSON（留空读缓存，不扫盘）", ""),
                 ("group", "结构组 ID（确认或撤销）", ""),
                 ("issue", "问题号（相机与局部 SVG）", ""),
                 ("status", "CAD2VC 状态", "就绪；请填原始图纸路径"),
-                ("overview", "组与问题摘要", "")):
+                ("overview", "组与问题摘要", ""),
+                ("preview", "安全预览与默认高度", self.session.preview_summary())):
             p = cmd.Properties[label]
             if p is None:
                 p = cmd.Properties.create(vc.vcPropertyType.STRING, label)
@@ -122,28 +192,61 @@ class Panel:
         for text, action in (
                 ("分析图纸（只读）", lambda:self.scan(False)),
                 ("一键安全布置", self.auto),
+                ("一键布置全部安全预览结构（墙+柱+围栏）", lambda: self.scan(False, preview=True)),
                 ("确认所填预览组", lambda:self.session.confirm_group(self.value("group"))),
                 ("撤销所填结构组", lambda:self.session.undo_group(self.value("group"))),
                 ("导航所填问题", lambda:self.session.pick_issue(self.value("issue"))),
                 ("打开所填问题的 15m 切片", lambda:self.session.pick_issue(self.value("issue"), True)),
                 ("取消当前任务", self.session.cancel),
                 ("清除本会话托管对象", self.session.clear)):
-            def callback(*_, action=action):
+            def callback(*_, action=action, text=text):
+                view = self._view_token
+                if view is None:
+                    return False
+                notice = None
                 try:
-                    action()
-                    self.refresh()
+                    result = action()
+                    if text == "清除本会话托管对象":
+                        self._record("CLEAR", removed=result, **self.session.placement.managed_counts())
+                        notice = "已清除本会话托管对象 {} 件".format(result)
                 except self._err as exc:
-                    self._fields["status"].Value = self._safe_code(str(exc))
+                    self._record("ACTION_REJECTED " + self._safe_code(str(exc)))
+                    notice = self._safe_code(str(exc))
                 except Exception:
-                    self._fields["status"].Value = "操作失败；未授权的对象保持原样"
+                    self._record("ACTION_FAILED")
+                    notice = "操作失败；请检查本会话托管对象"
+                if self._view_token is view:
+                    self.refresh()
+                    if notice:
+                        self._notice(notice)
+                return False
+
             self._bindings.append(callback)
-            self._buttons.append(self.panel.createButton(text, callback))
+            # VC 5.2 cmdCountTriangles registers actions as property buttons.
+            # Keep these in the scrolling area, not nine wide footer buttons.
+            kind = getattr(vc.vcPropertyType, "BUTTON", None)
+            if kind is None:
+                button = self.panel.createButton(text, callback)
+            else:
+                button = cmd.Properties[text]
+                if button is None:
+                    button = cmd.Properties.create(kind, text)
+                button.OnChanged.reset()
+                button.OnChanged += callback
+            self._buttons.append(button)
 
     @staticmethod
     def _safe_code(value):
         if not value or len(value) > 100 or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789-" for c in value):
             return "CAD2VC 操作未通过安全校验"
-        return "CAD2VC 暂未执行：" + value
+        help_text = {
+            "CLEAR_EXISTING_MANAGED_FIRST": "已有托管组，请先清场再执行",
+            "NO_SAFE_PREVIEW_STRUCTURES": "没有满足安全条件的预览结构，未放置",
+            "NO_EXACT_LOCAL_ASSET": "未找到经核验的本机设备，未放置",
+            "SELECT_DWG_OR_DXF": "请填写原始 DWG 或 DXF 路径",
+            "SESSION_BUSY": "任务进行中，请先取消或等待完成",
+        }
+        return help_text.get(value, "CAD2VC 暂未执行") + "：" + value
 
     def _workspace(self):
         local = os.environ.get("LOCALAPPDATA")
@@ -159,54 +262,127 @@ class Panel:
     def value(self, key):
         return str(self._fields[key].Value or "").strip().strip('"')
 
-    def scan(self, auto):
+    def scan(self, auto, *, preview=False):
         drawing = self.value("drawing")
         if not drawing:
             raise self._err("SELECT_DWG_OR_DXF")
         home = self._workspace()
-        self.session.start(drawing, home, self.root, self.value("topview") or None, auto=auto)
-        if auto and hasattr(self._host,"index_local") and (self.value("topview") or
-                (self.root/"cache"/"prebuilt_topview.sqlite").is_file()):
-            self._host.index_local(self.root,self.value("assets"),home)
+        if self.session.state not in ("READING", "PLACING", "CANCELLING"):
+            self._log = _RunLog(home / "last_run.log", self._safe)
+            self._record("CLICK_PREVIEW" if preview else ("CLICK_AUTO" if auto else "CLICK_ANALYSE"))
+        self.session.start(drawing, home, self.root, self.value("topview") or None,
+                           auto=auto, preview=preview, asset_index=self.value("assets"))
 
     def auto(self):
         # A path string is not an identity. Even a previously analysed file
         # is snapshotted and hashed again before a one-click placement.
         self.scan(True)
 
-    def refresh(self):
-        state = self.session.state
-        chinese = {"IDLE":"就绪","READING":"后台分析中","READY":"蓝图就绪","PLACING":"分批装配中",
-                   "COMPLETE":"已完成","CANCELLING":"正在取消","CANCELLED":"已取消","FAILED":"拒绝或失败",
-                   "COMPLETED_WITH_ISSUES":"完成；部分资产缺失或不支持"}
-        status = chinese.get(state,"就绪")
-        if self.session.error:
-            status += " · " + self._safe_code(self.session.error)
-        self._fields["status"].Value = status
-        bp = self.session.blueprint
-        if bp is None:
-            self._fields["overview"].Value = ""
-        elif state not in ("READING", "PLACING"):
+    def _record(self, event, **fields):
+        if self._log:
+            self._log.record(event, **fields)
+
+    def _set(self, key, value):
+        if self._view_token is None:
+            return
+        prop = self._fields[key]
+        if prop.Value != value:
+            prop.Value = value
+
+    def _notice(self, value):
+        try:
+            self._set("status", value)
+        except Exception:
+            self._record("STATUS_WRITE_FAILED")
+            try:
+                self._set("overview", value)
+            except Exception:
+                self._record("OVERVIEW_WRITE_FAILED")
+
+    def _failed(self, code):
+        self._record(code)
+        s = self.session
+        if s.state in ("READING", "PLACING", "CANCELLING"):
+            try:
+                s.fail_tick()
+            except Exception:
+                self._record("CALLBACK_CLEANUP_FAILED")
+        # Never retry a native mutation or erase a held-rollback warning.
+        message = self._safe_code(s.error) if s.error else "请核对托管对象"
+        self._notice("失败 · " + code + " · " + message)
+
+    def _overview(self, bp):
+        # groups / issues are defensive deep copies. Never copy the entire
+        # diagnostic ledger once per placement step.
+        skipped = self.session.skipped_assets
+        key = (bp, len(skipped), id(skipped))
+        if self._overview_key != key:
             groups, issues = bp.groups, bp.issues
-            gp = ["{} {}".format(k,v["status"]) for k,v in list(groups.items())[:10]]
-            ip = ["{} {}".format(k,v["code"]) for k,v in list(issues.items())[:10]]
-            skipped = self.session.skipped_assets
+            red = sum(i["severity"] == "RED" for i in issues.values())
             note = ("未放置 {} 设备组：".format(len(skipped)) +
-                    "；".join("{} {}".format(g,x) for g,x in list(skipped.items())[:8]) + "。") if skipped else ""
-            self._fields["overview"].Value = note + "{} 组 / {} 问题：".format(len(groups),len(issues)) + " | ".join(gp+ip)
+                    "；".join("{} {}".format(g, x) for g, x in islice(skipped.items(), 8)) + "。") if skipped else ""
+            gp = ["{} {}".format(k, v["status"]) for k, v in islice(groups.items(), 10)]
+            ip = ["{} {}".format(k, v["code"]) for k, v in islice(issues.items(), 10)]
+            self._overview_text = note + "{} 组 / {} 问题（{} 红灯）：".format(
+                len(groups), len(issues), red) + " | ".join(gp + ip)
+            self._overview_key = key
+        return self._overview_text
+
+    def refresh(self):
+        if self._view_token is None:
+            return
+        try:
+            self._refresh()
+        except Exception:
+            self._failed("PANEL_REFRESH_FAILED")
+
+    def _refresh(self):
+        s = self.session
+        state = s.state
+        chinese = {"IDLE": "就绪", "READY": "蓝图就绪", "PLACING": "分批装配中",
+                   "COMPLETE": "已完成", "CANCELLING": "正在取消", "CANCELLED": "已取消",
+                   "FAILED": "拒绝或失败", "COMPLETED_WITH_ISSUES": "完成；部分资产缺失或不支持"}
+        status = chinese.get(state, state)
+        if state == "READING":
+            status = "后台分析中 · " + s.status_stage
+        elif state == "PLACING":
+            done, total = s.placement.stage_progress
+            status = "{} · {} / {} 步".format(s.status_stage, done, total)
+        elif state in ("COMPLETE", "COMPLETED_WITH_ISSUES"):
+            status += " · 本会话托管 {} 件".format(sum(s.placement.managed_counts().values()))
+        if s.error:
+            status += " · " + self._safe_code(s.error)
+            self._record("ERROR " + self._safe_code(s.error), once=True)
+        if self._log:
+            self._log.progress(s, self._host)
+            if self._log.failed:
+                status += " · 本地日志不可写"
+        self._set("status", status)
+        if self._log and self._fields["status"].Value == status:
+            self._record("PANEL_READBACK", once=True)
+        bp = s.blueprint
+        if bp is None:
+            self._overview_key = self._overview_text = None
+        self._set("overview", self._overview(bp) if bp else
+                  (status if state in ("READING", "CANCELLING") else ""))
+        if state != "PLACING" or self._preview_bp is not bp:
+            self._set("preview", s.preview_summary())
+            self._preview_bp = bp
 
     def on_panel_cancel(self, *_):
         self._view_token = None
+        self._record("PANEL_CLOSED")
         try:
             self.session.close()
         except self._err:
             # Held rollback state remains visible on the next explicit open.
-            pass
+            self._record("CLOSE_ROLLBACK_HELD")
+        return False
 
     def show(self):
-        self.session.reopen()
         if self._view_token is None:
             self._view_token = object()
+        self.session.reopen()
         self.refresh()
         self.panel.showCommand(cmd)
 
@@ -223,12 +399,14 @@ def OnInit():
     sys.path.insert(0, str(root.parent))
     cmd.Name = "cmd_CAD2VC"
     cmd.addMenuItem("VcTabHome/Python3", TITLE, position=-1, iconPath=str(root/"icon_cad2vc.svg"))
-    controller = Panel(root, vc.getApplication())
+    controller = None  # Bind Session, VcHost and WinTimer to OnExecute's UI thread.
 
 
 def OnExecute():
-    if controller is not None:
-        controller.show()
+    global controller
+    if controller is None:
+        controller = Panel(_path(), vc.getApplication())
+    controller.show()
 
 
 def OnClose():

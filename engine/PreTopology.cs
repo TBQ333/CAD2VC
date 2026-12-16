@@ -71,7 +71,7 @@ internal sealed partial class Spatial
             bool reverse=e.A.X>e.B.X || e.A.X==e.B.X&&e.A.Y>e.B.Y;
             var key=reverse?(e.B,e.A,e.Width):(e.A,e.B,e.Width);
             if(!ids.Add(e.Id)) ambiguousIds.Add(e.Id);
-            if(!seen.TryAdd(key,e.Id)) {ambiguousIds.Add(seen[key]);duplicate++;continue;}
+            if(!seen.TryAdd(key,e.Id)) {duplicate++;continue;}
             edges[write++]=e;
         }
         edges.RemoveRange(write,edges.Count-write);

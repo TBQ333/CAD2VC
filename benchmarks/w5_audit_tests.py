@@ -122,6 +122,43 @@ class ReleaseGate(unittest.TestCase):
         with self.assertRaises(AuditError):
             checked_counts(pack.W5_ENGINE,new)
 
+    def test_007_engine_gate_requires_all_frozen_denominators(self):
+        from w5_eval import checked_counts
+        old=b"PASS topology=21 hotEdges=2100 ms=26 peakBytes=72151040\nPASS total=68\n"
+        signed=old+b"PASS cad007=20\n"
+        digest="f"*64
+        self.assertEqual(checked_counts(digest,signed,"007"),{
+            "engineSelftestCount":68,"topologySelftestCount":21,"cad007SelftestCount":20})
+        for data in (old,signed+signed,signed.replace(b"cad007=20",b"cad007=18"),signed.replace(b"cad007=20",b"cad007=200"),
+                     signed.replace(b"topology=21",b"topology=20"),signed.replace(b"total=68",b"total=69")):
+            with self.assertRaises(ValueError):
+                checked_counts(digest,data,"007")
+        with self.assertRaises(ValueError):
+            checked_counts(pack.W5_ENGINE,b"PASS total=63\n","007")
+        with self.assertRaises(ValueError):
+            checked_counts(digest,signed,"006")
+        self.assertEqual(checked_counts(digest,old,"006")["engineSelftestCount"],68)
+
+    def test_profile_paths_and_stage_receipt_cannot_be_mixed(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(pack,"ROOT",Path(tmp)), \
+                patch.object(pack,"source_cohort",return_value="d"*64):
+            home=Path(tmp)/"benchmarks"/"out"
+            home.mkdir(parents=True)
+            s=pack.out_dir("proof","stage","007")
+            self.assertEqual(s,home/"cad2vc-007-stage-proof")
+            self.assertEqual(pack.out_dir("proof","qa","007"),home/"cad2vc-007-qa-proof")
+            self.assertEqual(pack.out_dir("proof","backup","007"),home/"cad2vc-007-backup")
+            self.assertEqual(pack.out_dir("proof","backup","006"),home/"cad2vc-006-backup-proof")
+            self.assertFalse(pack.out_dir("proof","backup","007").exists())
+            s.mkdir()
+            m=s/"PACKAGES_MANIFEST.json"
+            m.write_bytes(pack.jbytes(dict(releaseProfile="007",engineSha256="a"*64,sourceCohortSha256="d"*64)))
+            self.assertEqual(pack.stage_cohort(s,"a"*64,"007"),"d"*64)
+            with self.assertRaisesRegex(ValueError,"candidate differs"):
+                pack.stage_cohort(s,"a"*64,"006")
+            with self.assertRaisesRegex(ValueError,"candidate differs"):
+                pack.stage_cohort(s,"b"*64,"007")
+
     def test_reject_paths_before_touching_output(self):
         for tag in ("", "..", "a/../x","x:y","a\\b",".","b ","a"*33):
             with self.assertRaises(ValueError):

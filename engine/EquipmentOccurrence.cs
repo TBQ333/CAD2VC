@@ -7,7 +7,7 @@ internal sealed record EquipmentOccurrence(string Path, ulong Definition, string
     V Center, V Size, double Angle, bool Mirrored, Seg[] Profile, bool Exact)
 {
     public static EquipmentOccurrence? Create(string path, ulong blockHandle, string? blockName,
-        V origin,V x,V y,List<Seg> edges,List<Section> sections,bool hasOtherGeometry)
+        V origin,V x,V y,List<Seg> edges,List<Section> sections,bool hasOtherGeometry,List<Sweep>? arcs=null)
     {
         if (edges.Count + sections.Count*4 < 4 || edges.Count>5000 || sections.Count>512
             || x.Length<1e-10 || y.Length<1e-10 || !origin.Valid) return null;
@@ -19,7 +19,7 @@ internal sealed record EquipmentOccurrence(string Path, ulong Definition, string
         List<Seg> profile=[];
         foreach(var e in edges)
         {
-            if(e.Width!=0) exact=false;
+            if(e.Width<0||e.Width>3) exact=false;
             profile.Add(new(Local(e.A),Local(e.B),e.Id));
         }
         foreach(var s in sections)
@@ -45,6 +45,24 @@ internal sealed record EquipmentOccurrence(string Path, ulong Definition, string
         var bounds=Box.Around(profile.SelectMany(s=>new[]{s.A,s.B}));
         V size=bounds.Size;
         if(!size.Valid || Math.Min(size.X,size.Y)<150 || Math.Max(size.X,size.Y)>30000) return null;
+        // Interior lineweight may annotate a genuine profile. Never
+        // pretend a thickened exterior is the same measured envelope.
+        bool Inside(V p,double pad)=>p.X>=bounds.Min.X+pad&&p.X<=bounds.Max.X-pad&&
+            p.Y>=bounds.Min.Y+pad&&p.Y<=bounds.Max.Y-pad;
+        foreach(var e in edges)
+            if(e.Width!=0&&(!Inside(Local(e.A),e.Width*.5)||!Inside(Local(e.B),e.Width*.5))) exact=false;
+        if(arcs!=null)
+        foreach(var arc in arcs)
+        {
+            // Include small fillets, never simply discard an unknown sweep.
+            var c=Local(arc.Center);
+            if(!Inside(c,arc.Radius)||arc.Radius is <=0 or >120) {exact=false;break;}
+            V a=Local(arc.End1)-c,b=Local(arc.End2)-c;
+            double angle=Math.Atan2(a.Cross(b),a.Dot(b));
+            int n=Math.Clamp((int)Math.Ceiling(Math.Abs(angle)/(2*Math.Acos(1-Math.Min(.25/arc.Radius,1)))),2,32);
+            V Step(int k)=>c+V.Polar(a.Angle+angle*k/n)*arc.Radius;
+            for(int j=0;j<n;j++)profile.Add(new(Step(j),Step(j+1),arc.Id));
+        }
         var center=origin+u*bounds.Mid.X+v*bounds.Mid.Y;
         if(!center.Valid) return null;
         return new(path,blockHandle,blockName??"",center,size,u.Angle*180/Math.PI,mirrored,

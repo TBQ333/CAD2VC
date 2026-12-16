@@ -30,7 +30,7 @@ internal sealed partial class Decode
     static bool Unresolved(Insert i)=>i.Block==null || !string.IsNullOrEmpty(i.Block.BlockEntity.XRefPath) ||
         ((int)i.Block.BlockEntity.Flags&12)!=0;
 
-    static Box3? Transform(Insert i,Box3 from)
+    static Box3? Transform(Insert i,Box3 from,(int Column,int Row,bool ScaleColumn,bool ScaleRow)? cell=null)
     {
         var n=i.Normal;
         double length=Math.Sqrt(n.X*n.X+n.Y*n.Y+n.Z*n.Z);
@@ -54,6 +54,13 @@ internal sealed partial class Decode
         var first=Translate(from.Min);
         var result=new Box3(first,first);
         foreach(var v in from.Corners()) result=result.Add(Translate(v));
+        if(cell is { } at)
+        {
+            var t=a*(at.Column*i.ColumnSpacing*(at.ScaleColumn?i.XScale:1))+
+                  b*(at.Row*i.RowSpacing*(at.ScaleRow?i.YScale:1));
+            var single=new Box3(result.Min+t,result.Max+t);
+            return single.Valid?single:null;
+        }
         double col=Math.Max(0,i.ColumnCount-1)*i.ColumnSpacing;
         double row=Math.Max(0,i.RowCount-1)*i.RowSpacing;
         var initial=result;
@@ -80,7 +87,7 @@ internal sealed partial class Decode
             foreach(var e in block.Entities)
             {
                 if(--remainingAudit<0) return new(null,"INSERT_INTEGRITY_BUDGET");
-                if(Hidden(e)||e is TextEntity or MText or AttributeEntity) continue;
+                if(Hidden(e)||Annotation(e)) continue;
                 Box3? found;
                 if(e is Insert child)
                 {
@@ -93,46 +100,7 @@ internal sealed partial class Decode
                 }
                 else
                 {
-                    BoundingBox native;
-                    try {native=e.GetBoundingBox();}
-                    catch(Exception ex) when(ex is NotSupportedException or NotImplementedException or InvalidOperationException or ArgumentException)
-                    {unbounded=true;continue;}
-                    if(native.Extent is not (BoundingBoxExtent.Finite or BoundingBoxExtent.Point))
-                    { unbounded=true; continue; }
-                    found=new Box3(native.Min,native.Max);
-                    if(e is Circle circle)
-                    {
-                        // For a non-default OCS the world centre may rotate
-                        // away from the entity coordinates. Enclose its full
-                        // radial support before transforming the INSERT.
-                        var center=circle.Center;
-                        double r=Math.Abs(circle.Radius)+Math.Abs(circle.Thickness);
-                        if(circle.Normal.Z!=1 || circle.Normal.X!=0 || circle.Normal.Y!=0)
-                        {
-                            r+=Math.Sqrt(center.X*center.X+center.Y*center.Y+center.Z*center.Z);
-                            center=default;
-                        }
-                        found=found.Value.Union(new Box3(center,center).Grow(r));
-                    }
-                    if(e is Line line) found=found.Value.Grow(Math.Abs(line.Thickness));
-                    if(e is LwPolyline poly && poly.Vertices.Count>0)
-                    {
-                        // Bound varying widths and bulged critical segments.
-                        double radius=poly.Vertices.Max(v=>Math.Sqrt(v.Location.X*v.Location.X+v.Location.Y*v.Location.Y));
-                        double bulge=poly.Vertices.Max(v=>Math.Abs(v.Bulge));
-                        double width=Math.Max(Math.Abs(poly.ConstantWidth),poly.Vertices.Max(v=>Math.Max(Math.Abs(v.StartWidth),Math.Abs(v.EndWidth))));
-                        double envelope=(1+2*bulge)*radius+Math.Abs(poly.Elevation)+width+Math.Abs(poly.Thickness);
-                        found=found.Value.Union(new Box3(default,default).Grow(envelope));
-                    }
-                    if(e is Polyline2D old && old.Vertices.Count>0)
-                    {
-                        double radius=old.Vertices.Max(v=>Math.Sqrt(v.Location.X*v.Location.X+v.Location.Y*v.Location.Y+v.Location.Z*v.Location.Z));
-                        double bulge=old.Vertices.Max(v=>Math.Abs(v.Bulge));
-                        double width=Math.Max(Math.Max(Math.Abs(old.StartWidth),Math.Abs(old.EndWidth)),
-                            old.Vertices.Max(v=>Math.Max(Math.Abs(v.StartWidth),Math.Abs(v.EndWidth))));
-                        found=found.Value.Union(new Box3(default,default).Grow((1+2*bulge)*radius+
-                            Math.Abs(old.Elevation)+width+Math.Abs(old.Thickness)));
-                    }
+                    found=EntityAudit(e);
                 }
                 if(found is {Valid:true} box) bounds=bounds==null?box:bounds.Value.Union(box);
                 else unbounded=true;
@@ -154,10 +122,6 @@ internal sealed partial class Decode
         if(envelope is not { } box) {data.Miss("UNBOUNDED_INSERT");return;}
         var world=Box.Around(box.Corners().Select(p=>parent.At(p.X,p.Y))).Grow(.05);
         if(!world.Min.Valid||!world.Max.Valid) {data.Miss("UNBOUNDED_INSERT");return;}
-        // Not a wall, object, or replacement. Hold independent opening and
-        // structural checks that intersect this unresolved material only.
-        data.Obstructions.Add(new(id,Hull.Corners(world)));
-        if(truncated) data.IncompleteBranches.Add(world.Mid);
-        else data.UnresolvedInsertCenters.Add(world.Mid);
+        HoldLostGeometry(i,parent,depth,id,truncated,world);
     }
 }

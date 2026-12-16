@@ -89,6 +89,34 @@ class Placement:
     def busy(self):
         return self._phase!="idle"
 
+    @property
+    def stage(self):
+        return {"create":"创建结构与设备", "PLACEMENT_BARRIER":"核验装配",
+                "publish":"显示装配", "final_barrier":"核验显示"}.get(self._phase, "装配")
+
+    @property
+    def stage_progress(self):
+        # Existing progress tracks created roots. The HUD must not show 100%
+        # while visibility/readback is still pending.
+        phases = ("create", "PLACEMENT_BARRIER", "publish", "final_barrier")
+        if self._phase not in phases:
+            return self.progress
+        return phases.index(self._phase)*self._total + self._cursor, 4*self._total
+
+    def managed_counts(self):
+        """Committed receipt counts, not a native rescan on every panel tick."""
+        counts = {}
+        for item in self._own.values():
+            role = item.record["role"]
+            counts[role] = counts.get(role, 0) + 1
+        return counts
+
+    def managed_owner_ids(self):
+        """The active world only, and only roots this transaction published."""
+        active = self.host.world()
+        return {item.record["ownerId"] for item in self._own.values() if item.world is active
+                and self.host.contains(item.world, item.ref)}
+
     def _same_world(self, world):
         # The adapter must return the exact retained active-world token.
         return self.host.world() is world
@@ -218,7 +246,7 @@ class Placement:
             self._mark_modified(failed[0].world,required=False)
             raise PlacementError("rollback not fully verified; managed identities retained for explicit retry")
 
-    def step(self,max_items=8,budget_ms=8):
+    def step(self,max_items=8,budget_ms=8,*,should_stop=None):
         if not self.busy:
             return True
         if self._phase=="rollback_hold":
@@ -230,7 +258,7 @@ class Placement:
         deadline=time.monotonic()+budget_ms/1000
         try:
             for count in range(max_items):
-                if count and time.monotonic()>=deadline:
+                if count and (time.monotonic()>=deadline or (should_stop and should_stop())):
                     break
                 if not self._same_world(self._world):
                     raise PlacementError("world changed during placement")

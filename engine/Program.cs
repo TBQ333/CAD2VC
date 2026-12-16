@@ -89,11 +89,15 @@ internal static class Program
         var b=p.Extents;
         return new
         {
-            schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.3.0",units="mm",
+            schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.3.1",units="mm",
             source=new { fileName=alias,sha256=sha,entityCount=p.Count,elapsedMs=ms,insUnits=p.InsUnits,
                 boundsMm=new[]{b.Min.X,b.Min.Y,b.Max.X,b.Max.Y},coverage=!p.HasFatalLoss?"COMPLETE":"PARTIAL",
                 lossCounts=p.Loss,fatalLossCounts=p.Loss,infoCounts=p.InfoCounts,modelSpaceOnly=true, deviceIslands=p.Devices.Count },
             placement3D="BLUEPRINT_PARAMETER_ENVELOPES",requiresReview=true,assembly3d=assembly,
+            structuralPlanClear=r.Walls.Select(w=>w.Id).Concat(r.Columns.Select(c=>c.Id)).Concat(r.Fences.Select(f=>f.Id))
+                .ToDictionary(id=>id,id=>r.StructuralPlanClear.Contains(id)),
+            previewPlanClear=r.Walls.Select(w=>w.Id).Concat(r.Columns.Select(c=>c.Id)).Concat(r.Fences.Select(f=>f.Id))
+                .ToDictionary(id=>id,id=>r.PreviewPlanClear.Contains(id)),
             groups=r.Groups.Select(g=>new{id=g.Id,kind=g.Kind,label=g.Label,status=g.Status,memberCount=g.MemberCount,
                 evidence=g.Evidence,svgSliceRelPath=paths.GetValueOrDefault(g.Id)}),
             walls=r.Walls.Select(w=>new{id=w.Id,groupId=w.GroupId,status=w.Status,startMm=w.Edge.A.XY,endMm=w.Edge.B.XY,

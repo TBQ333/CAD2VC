@@ -213,10 +213,13 @@ def package_member_paths(payload):
              re.fullmatch(r"[A-Za-z0-9_./-]+",n) for n in names),"unsafe member path")
 
 
-def out_dir(label,kind):
+def out_dir(label,kind,profile="006"):
     must(bool(re.fullmatch(r"[A-Za-z0-9_-]{1,32}",label)),"invalid release label")
+    must(profile in ("006","007") and kind in ("stage","qa","backup"),"invalid release lane")
     output=checked_local(ROOT/"benchmarks"/"out",True)
-    return output/("cad2vc-006-"+kind+"-"+label)
+    if profile=="007" and kind=="backup":
+        return output/"cad2vc-007-backup"
+    return output/(f"cad2vc-{profile}-{kind}-{label}")
 
 
 def verified_set(folder,manifest_sha):
@@ -274,7 +277,11 @@ W5_INSTALLER=["TAMPER_REJECTED","PLAN_NO_SIDE_EFFECT","FOREIGN_COMMAND_PRESERVED
 W5_ENGINE="01ccf386620ede4d66dbb507a644abd3a081988b4dec0c3abd74c7a811e7086e"
 
 
-def expected_counts(engine_sha):
+def expected_counts(engine_sha,profile="006"):
+    if profile=="007":
+        must(engine_sha!=W5_ENGINE,"Wave 5 engine cannot validate CAD2VC-007")
+        return {"engineSelftestCount":68,"topologySelftestCount":21,"cad007SelftestCount":20}
+    must(profile=="006","invalid release profile")
     return {"engineSelftestCount":63,"topologySelftestCount":0} if engine_sha==W5_ENGINE else {
         "engineSelftestCount":68,"topologySelftestCount":21}
 
@@ -288,10 +295,11 @@ def source_cohort():
                         for pattern in globs for p in checked_local(ROOT/folder,True).glob(pattern)}))
 
 
-def stage_cohort(stage,engine_sha):
+def stage_cohort(stage,engine_sha,profile="006"):
     manifest=read_json(checked_local(stage/"PACKAGES_MANIFEST.json").read_bytes(),"COHORT")
     expected=source_cohort()
-    must(manifest.get("engineSha256")==engine_sha and manifest.get("sourceCohortSha256")==expected,
+    must(manifest.get("releaseProfile","006")==profile and manifest.get("engineSha256")==engine_sha and
+         manifest.get("sourceCohortSha256")==expected,
          "candidate differs from current frozen source cohort")
     return expected
 
@@ -347,7 +355,7 @@ def verify_case(payload,key,engine_sha):
     return cleared,catalog["count"]
 
 
-def verify_exercise(qa,report_sha,static,engine_sha,cohort):
+def verify_exercise(qa,report_sha,static,engine_sha,cohort,profile="006"):
     def proof(name,expected):
         f=checked_local(qa/name)
         must(f.stat().st_size<=2_000_000 and file_sha(f)==sha_value(expected),"evidence hash mismatch")
@@ -356,7 +364,8 @@ def verify_exercise(qa,report_sha,static,engine_sha,cohort):
     report=proof("report.json",report_sha)
     must(report["schema"]=="cad2vc-release-runtime-audit.v1" and report["audit"]=="PASS" and
          report["manifestSha256"]==static["manifestSha256"] and proof("static.json",report["staticSha256"])==static
-         and report["sourceCohortSha256"]==cohort and report["engineSha256"]==engine_sha and
+         and report.get("releaseProfile","006")==profile and
+         report["sourceCohortSha256"]==cohort and report["engineSha256"]==engine_sha and
          type(report["actualFourInstalls"]) is int and report["actualFourInstalls"]==4 and
          type(report["testedTargetRuntimes"]) is int and report["testedTargetRuntimes"]==8 and
          report.get("outOfCheckout") is True and report.get("charsetAndSpaces") is True and
@@ -367,7 +376,7 @@ def verify_exercise(qa,report_sha,static,engine_sha,cohort):
          all(report.get(k)=="NOT_RUN" for k in ("nativeVcGui","nativeVcmxMesh","privateDwg","ai")),
          "unproven release cohort")
     pending={(v,e,r) for v,e in VERSION_EDITION for r in ("3.11.6","3.14.7")}
-    standalone={**expected_counts(engine_sha),"hostTraceChecked":True,"internalEmbeddedHostPolicy":True,
+    standalone={**expected_counts(engine_sha,profile),"hostTraceChecked":True,"internalEmbeddedHostPolicy":True,
                 "internalFxr":True,"remoteDotnetRootOrSharedFrameworkUsed":False}
     must(type(report["results"]) is list,"invalid runtime matrix")
     for row in report["results"]:
@@ -388,16 +397,17 @@ def promote(args):
     # Windows rename never overwrites an existing destination. Each directory
     # rename is atomic; dist may be briefly absent, but never a mixed release.
     must(os.name=="nt","Windows promotion only")
-    stage=out_dir(args.promote,"stage")
-    backup=out_dir(args.promote,"backup")
-    qa=out_dir(args.promote,"qa")
+    profile=getattr(args,"release_profile","006")
+    stage=out_dir(args.promote,"stage",profile)
+    backup=out_dir(args.promote,"backup",profile)
+    qa=out_dir(args.promote,"qa",profile)
     dist=ROOT/"dist"
     must(not os.path.lexists(backup),"backup already exists")
     engine_sha=sha_value(args.engine_sha)
-    must(engine_sha!=W5_ENGINE,"old Wave 5 engine is not a CAD2VC-006 release")
-    cohort=stage_cohort(stage,engine_sha)
+    must(engine_sha!=W5_ENGINE,"old Wave 5 engine is not a new CAD2VC release")
+    cohort=stage_cohort(stage,engine_sha,profile)
     static=audit_dist(stage,engine_sha,DB_SHA)
-    verify_exercise(qa,args.report_sha,static,engine_sha,cohort)
+    verify_exercise(qa,args.report_sha,static,engine_sha,cohort,profile)
     verify_sources(stage)
     verified_set(dist,args.previous_sha)
     rows=verified_set(stage,args.manifest_sha)
@@ -440,12 +450,13 @@ def build(args):
     installer=(root/"Install-CAD2VC.ps1").read_text(encoding="utf-8")
     instructions=(root/"README_INSTALL.md").read_text(encoding="utf-8")
     dst=ROOT/"dist"
+    profile=getattr(args,"release_profile","006")
     cohort=None
     if getattr(args,"stage",None) is not None:
         digest=sha_value(args.engine_sha)
         must(digest!=W5_ENGINE and sha(engine)==digest,"unexpected published engine")
         cohort=source_cohort()
-        dst=out_dir(args.stage,"stage")
+        dst=out_dir(args.stage,"stage",profile)
         dst.mkdir()  # never reuse stale or partial output
     if not dst.exists():
         must(not dst.is_symlink(),"dist link forbidden")
@@ -478,6 +489,8 @@ def build(args):
         if cohort is not None:
             must(source_cohort()==cohort,"source cohort changed during staging")
             top.update(engineSha256=digest,sourceCohortSha256=cohort)
+            if profile=="007":
+                top["releaseProfile"]=profile
         (work/aggregate).write_bytes(jbytes(top))
         paths=[row["name"] for row in package_rows]+[aggregate]
         _no_sidecars(cache_path)
@@ -508,8 +521,9 @@ def build(args):
 def main():
     p=argparse.ArgumentParser()
     mode=p.add_mutually_exclusive_group()
-    mode.add_argument("--stage",metavar="LABEL",help="fresh benchmarks/out/cad2vc-006-stage-LABEL")
-    mode.add_argument("--promote",metavar="LABEL",help="require w5_eval --run cad2vc-006-qa-LABEL; retain old set in cad2vc-006-backup-LABEL")
+    mode.add_argument("--stage",metavar="LABEL",help="fresh benchmarks/out/cad2vc-PROFILE-stage-LABEL")
+    mode.add_argument("--promote",metavar="LABEL",help="require w5_eval --run cad2vc-PROFILE-qa-LABEL; retain previous set")
+    p.add_argument("--release-profile",choices=("006","007"),default="006")
     p.add_argument("--engine-exe",type=Path)
     p.add_argument("--topview-db",type=Path)
     p.add_argument("--runtime-notice-dir",type=Path)
@@ -518,6 +532,8 @@ def main():
     p.add_argument("--manifest-sha",help="staged aggregate SHA256")
     p.add_argument("--report-sha",help="w5_eval report SHA256")
     args=p.parse_args()
+    if args.release_profile=="007" and args.stage is None and args.promote is None:
+        p.error("CAD2VC-007 requires staged build and verified promotion")
     inputs=(args.engine_exe,args.topview_db,args.runtime_notice_dir)
     proofs=(args.previous_sha,args.manifest_sha,args.report_sha)
     if args.promote is not None:

@@ -5,6 +5,23 @@ internal sealed partial class Spatial
     void EmbeddedColumns()
     {
         var walls=new Index<Result.Wall>(r.Walls.Where(w=>w.SourceKind=="medial_axis_double"),w=>w.Edge.Box);
+        // The grid path must not bypass embedding. Mark true oriented material
+        // intersections only. Assembly3d still refuses uncertain cutters.
+        var solids=new Index<Seg>(r.Walls.Select(w=>w.Edge),e=>e.Box.Grow(e.Width*.5));
+        for(int i=0;i<r.Columns.Count;i++)
+        {
+            var c=r.Columns[i];
+            var s=c.Shape;
+            var axis=V.Polar(s.Yaw*Math.PI/180);
+            var box=Assembly3dGeometry.BoxPoly(s.Center,axis,s.Width,s.Depth);
+            foreach(var edge in solids.Query(Box.Around(box)))
+            {
+                var polygon=Assembly3dGeometry.Rect(edge.A,edge.B,edge.Width);
+                bool hit=s.Shape=="circle"?Assembly3dGeometry.CircleIntersects(s.Center,s.Width*.5,polygon):
+                    Assembly3dGeometry.Intersects(box,polygon);
+                if(hit) {r.Columns[i]=c with {Embedded=true};break;}
+            }
+        }
         var occupied=r.Columns.Select(c=>c.Shape.Center).ToHashSet();
         foreach(var section in plan.Sections)
         {
