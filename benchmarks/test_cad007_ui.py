@@ -217,7 +217,7 @@ class CommandPanel(unittest.TestCase):
         with self.panel() as (panel, props, jobs, host):
             s = panel.session
             props["一键安全布置"].OnChanged.fn()
-            jobs.return_value.poll.return_value = SimpleNamespace(catalog_demand=lambda: ("item-a",))
+            jobs.return_value.poll.return_value = SimpleNamespace(engine_version="0.3.1", catalog_demand=lambda: ("item-a",))
             host.indexing = True
             host.asset_stats = dict(opened=1, verified=1, timed_out=False)
             s.timer.callback()

@@ -59,6 +59,11 @@ internal sealed partial class Assembly3d
                 structureDependencies.Add((o.Id,o.Peer));
             }
         }
+        // A bridge used by face search is not physical. A rejected gate or
+        // unclaimable shared panel withholds the ring through every path.
+        foreach(var f in r.Fences)
+            if(r.IncompleteFenceRings.Contains(f.GroupId)) blocked.Add(f.Id);
+
         // An incomplete fence would appear to protect a cell it no longer encloses.
         var rings=r.Fences.GroupBy(f=>f.GroupId).Select(g=>g.ToArray()).ToArray();
         foreach(var ring in rings)

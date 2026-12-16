@@ -132,17 +132,28 @@ internal sealed partial class Spatial
                     int count=0;
                     foreach(var e in actual)
                     {
-                        if(!reserved.Add((e.A,e.B))) continue;
+                        if(!reserved.Add((e.A,e.B)))
+                        {
+                            r.IncompleteFenceRings.Add(id);
+                            continue;
+                        }
                         reserved.Add((e.B,e.A));
                         fenceSource.Add(e.Id);
                         r.Fences.Add(new($"F{r.Fences.Count+1}",id,e,occupied.Add(e.A),occupied.Add(e.B),$"D{device+1}"));
                         count++;
                     }
-                    if(count==0) continue;
+                    if(count==0) {r.IncompleteFenceRings.Remove(id);continue;}
                     r.Groups.Add(new(id,"fence_ring","设备区外缘屏障",count,
                         ["outside_dense_leaf_or_cluster","supported_boundary",..(marked?new[]{"safety_anchor"}:[]),
                          ..(swinging?new[]{"swing_gap"}:[]),..(rhythm||anchored?new[]{"post_support"}:[]),
                          ..(modules?new[]{"modular_perimeter"}:[])],actual[0].Mid));
+                    void GateHeld(Seg gap,string reason)
+                    {
+                        // A virtual closure is not a panel. Preserve the legacy
+                        // geometry and local issue, but withhold the whole ring.
+                        r.IncompleteFenceRings.Add(id);
+                        r.Local(reason,gap.Mid,"fence_ring");
+                    }
                     foreach(var g in face.Ring.Where(e=>e.Id[0]=='~'))
                     {
                         var h=r.Fences.FirstOrDefault(f=>f.GroupId==id && f.Edge.Dist(g.A)<.1);
@@ -150,17 +161,17 @@ internal sealed partial class Spatial
                         var p=Anchor(g.A); var q=Anchor(g.B); var hinge=Hinge(g.A,g.B,60);
                         if(h==null||h2==null||h==h2||p==null||q==null||p.Center==q.Center||
                             (hinge==null&&!marked))
-                        {r.Local("GATE_WITHOUT_INDEPENDENT_JAMBS",g.Mid,"fence_ring");continue;}
+                        {GateHeld(g,"GATE_WITHOUT_INDEPENDENT_JAMBS");continue;}
                         var u=g.U;
                         double lo=(p.Center-g.A).Dot(u)+Projection(p,u);
                         double hi=(q.Center-g.A).Dot(u)-Projection(q,u);
                         lo=Math.Max(0,lo); hi=Math.Min(g.Length,hi);
                         double net=hi-lo;
                         if(net<MinOpening("safety_gate")-.000001)
-                        {r.Local("GATE_TOO_NARROW",g.Mid,"fence_ring");continue;}
+                        {GateHeld(g,"GATE_TOO_NARROW");continue;}
                         double half=Math.Max(35,Math.Max(Projection(p,u.Left),Projection(q,u.Left)));
                         if(Physical.Blocked(g.A,u,lo,hi,half))
-                        {r.Local("GATE_OBSTRUCTION",g.Mid,"fence_ring");continue;}
+                        {GateHeld(g,"GATE_OBSTRUCTION");continue;}
                         string[] refs=[h.Edge.Id,h2.Edge.Id,..p.Id.Split('+'),..q.Id.Split('+'),..(hinge!=null?new[]{hinge.Id}:[])];
                         r.Openings.Add(new($"O{r.Openings.Count+1}",h.Id,"safety_gate",g.A+u*((hi+lo)/2),
                             net,refs.Distinct().ToArray(),Gross:g.Length,Axis:Unoriented(u),Peer:h2.Id,PostAnchors:[p.Center,q.Center]));

@@ -11,6 +11,7 @@ internal sealed class Result(Plan plan)
     public readonly List<EquipmentPlacement> Equipment=[];
     public readonly HashSet<string> PreviewPlanClear=[];
     public readonly HashSet<string> StructuralPlanClear=[];
+    public readonly HashSet<string> IncompleteFenceRings=[];
     public readonly List<Issue> Issues=[];
     public const string Preview="ASSUMED_PREVIEW", Red="RED_UNRESOLVED";
     public sealed record Group(string Id,string Kind,string Label,int MemberCount,string[] Evidence,V Focus,

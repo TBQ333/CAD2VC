@@ -111,8 +111,41 @@ internal static class Cad007Checks
             return cell;
         }
         var ring=new Spatial(Cell(false,false)).Run();
+        Result Gate(bool obstructed)
+        {
+            var cell=Cell(false,false);
+            cell.Edges.RemoveAt(1); // exact 1800 mm virtual gap in one of 16 segments
+            var a=new V(1800,0); var b=new V(3600,0);
+            cell.Sections.Add(new(a,100,100,0,"rect","jamb0"));
+            cell.Sections.Add(new(b,100,100,0,"rect","jamb1"));
+            cell.Arcs.Add(new(a,1800,b,a+new V(0,1800),"swing"));
+            if(obstructed) cell.Obstructions.Add(new("material",Hull.Corners(new(new(2690,-10),new(2710,10)))));
+            var g=new Spatial(cell).Run();
+            new Assembly3d(g).Run();
+            return g;
+        }
+        var verifiedGate=Gate(false);
+        var heldGate=Gate(true);
+        var twin=Cell(false,false);
+        var secondCorner=new V(7200,0);
+        V[] extra=[secondCorner,new(14400,0),new(14400,7200),new(7200,7200)];
+        for(int k=0;k<3;k++)
+        for(int j=0;j<4;j++)
+        {
+            V a=extra[k],d=(extra[k+1]-a)*(1.0/4);
+            Line(twin,a+d*j,a+d*(j+1));
+        }
+        twin.Devices.Add(new(new(8400,1200),new(12100,4800)));
+        var shared=new Spatial(twin).Run();
+        new Assembly3d(shared).Run();
         Check(ring.Fences.Count==16&&ring.Fences.All(f=>f.Status==Result.Preview)&&Clashes(ring)==0&&
-            ring.PreviewPlanClear.Count==16,"independent pitched panels: preview, not verified");
+            ring.PreviewPlanClear.Count==16&&
+            verifiedGate.Fences.Count==15&&verifiedGate.Openings.Count==1&&verifiedGate.PreviewPlanClear.Count==15&&
+            heldGate.Fences.Count==15&&heldGate.Openings.Count==0&&heldGate.Issues.Any(i=>i.Detail=="GATE_OBSTRUCTION")&&
+            heldGate.IncompleteFenceRings.Count==1&&heldGate.PreviewPlanClear.Count==0&&heldGate.StructuralPlanClear.Count==0&&
+            shared.Fences.Count==28&&shared.IncompleteFenceRings.Count==1&&shared.Fences.All(f=>
+                shared.StructuralPlanClear.Contains(f.Id)==!shared.IncompleteFenceRings.Contains(f.GroupId)),
+            "pitched ring certified; real gate retained; blocked gate/shared unclaimable panel withhold only unsafe ring");
         Check(new Spatial(Cell(true,false)).Run().Fences.Count==0&&new Spatial(Cell(false,true)).Run().Fences.Count==0,
             "conveyor and 5S labels veto modular outline");
         Check(EquipmentRecognition.Cad007Check(),"drilled profile, thin annotation, pallet AGV conflict, mirrored and hard obstructions");
