@@ -7,7 +7,7 @@
     2. **位置与朝向摆对（Right Pose & Continuity）**：落位对准图纸、长宽厚与门洞开口对得上、设备/门扇/输送线朝向不反 90°/180°、墙角与柱墙严丝合缝零穿模；
     3. **少错摆、少漏摆（极低误摆率 + 高真件覆盖）**：绝不为了刷数量往场景里乱塞需要人工事后逐个删的错件，宁缺毋滥（灰区明确标 `ASSUMED_PREVIEW` / `RED_UNRESOLVED` 交由整组确认），但核心墙体、柱网、围栏与主力设备不能大片漏摆！
 - **Final Deliverable**: 直接可在 **Visual Components 5.1 / 5.2** 安装运行的一键布厂成品（`J:\CAD2VC\dist\` 四份离线便携安装包 + 实测高精度对比报告），让老板直接装包看成品。
-- **Current Wave**: `CAD2VC-002`（Wave 2 / 5）
+- **Current Wave**: `CAD2VC-003`（Wave 3 / 5）
 - **Status**: `ASSIGNED`
 
 ---
@@ -15,50 +15,46 @@
 ## 全链路 5 波连续交付路线（每波闭环终验合入 `main` 后自动签发下一波，直达成品！）
 
 ### ✅ Wave 1 · `CAD2VC-001`（Phase 0：精度优先双核对决与主引擎定型）— `PASS_MERGED @ fcc6638`
-- 已定型 **Track A（纯离线 C# `.NET 8` + ACadSharp 空间拓扑主核，`spatial_offline`）** 为必选主核；6/6 确定性合成图在 `ASSUMED_PREVIEW` 层达到 **36/36 摆对、0 错摆、0 朝向错、0 关键漏件、墙厚 MAE 0 mm**；Track A+B / 老 `J:\VC` 对照 / 真图盲测如实记 `NOT_RUN`，无降低后续门禁。
+- 定型 Track A（纯离线 C# `.NET 8` + ACadSharp 空间拓扑主核，`spatial_offline`）；6/6 确定性合成图在预览层达 36/36（0 错摆 / 0 朝向错 / 0 关键漏件）。
+
+### ✅ Wave 2 · `CAD2VC-002`（四大核心结构件高精度攻坚与 `VERIFIED` 落位闸门）— `PASS_MERGED @ 9169d25`
+- 15/15 确定性合成门禁全绿（11 独立基础图 Committed `89/89`、含预览 `101/101`；4 个障碍变体精确拒认）；8 类门窗洞全覆盖（仅 `window` 带窗台）；`SOLID`/`HATCH` 墙、H 型钢+圆柱旋转柱网与独立物理净空闸门闭环；两层 0 错摆 / 0 朝向错 / 0 高证据漏件。
 
 ---
 
-### ▶ Wave 2 · `CAD2VC-002`（当前执行：四大核心结构件高精度攻坚与 `VERIFIED` 自动落位闸门）
+### ▶ Wave 3 · `CAD2VC-003`（当前执行：高精度设备映射 + C# 顶视复用 + VC 三维拓扑预修剪与 3D 穿模实测）
 
 #### 核心交付目标（严守摆放正确度第一优先级）
-1. **开放高证据 `VERIFIED` 自动落位层（分层精准晋级，绝不盲目放宽）**：
-   - **晋级 `VERIFIED` 的硬门槛**：仅当成员具备充分独立几何证据且无冲突时，才将其所属 `group` 与成员状态置为 `VERIFIED`：
-     - **实测宽度墙体**：`medial_axis_double` / `wide_polyline` / `hatch_solid`，无多轨歧义冲突、不落入设备岛或输送/5S 标线禁区；
-     - **周期柱网与嵌墙柱**：通过非共线 2D 周期柱网（支持非正交旋转厂房）或墙体双面贯穿验证的方柱（`rect`）/ 圆柱（`circle`）/ H 型钢（`h_steel`），且通过 `< 3000mm` 密集货架支脚排斥；
-     - **确证安全围栏**：完成叶子设备块剥离后，位于设备作业岛外缘 `[400, 2800]mm` 区间、具备独立支撑证据（立柱节拍 / 安全门洞 / 安全锚点）且未触发输送线外框反证；
-     - **确证门窗开口**：关联到有效宿主墙/围栏，具备明确几何/符号见证（门弧、门柱、卷帘/推拉/光幕/穿墙口/窗台证据）且通过净宽下界硬闸门；
-   - **严格留在 `ASSUMED_PREVIEW` / `RED_UNRESOLVED` 的灰区**：纯单线推断外墙或中文房间隔断（无实测厚度）、无标签闭合面、多轨歧义区、无独立支撑的围栏候选边——绝不强行自动摆放。
-2. **四大核心结构件形态与极端工况补全**：
-   - **墙体**：完善不等长/不等厚双线与多线分段、宽多段线（`LwPolyline`/`Polyline2D` 恒宽及分段宽）、`SOLID` / `HATCH` 实体墙边界提取；完善单线外墙与中文房间内隔断（精准排除 5S 地面划线/通道/暂存区/叉车区）；
-   - **柱子**：支持非正交旋转厂房的全局 2D 周期柱网拟合与精确 `yawDeg` 朝向，完整覆盖 `rect` / `circle` / `h_steel` 及 `embeddedInWall: true` 嵌墙柱，精准排斥货架支脚阵列与设备小支腿；
-   - **安全围栏**：深化叶子设备块归属剥离（含嵌套大容器父块、块内输送线文字干扰）+ 设备作业岛外缘屏障拓扑 + 等距立柱节拍与同锚拐角去重（**保留安全门双侧门柱**），确保 **输送线外框 0 误判 & 紧贴产线真围栏 0 误杀**；
-   - **全类型门窗开口与净宽下界硬闸门**：完整覆盖 `blueprint.v1.schema.json` 定义的 8 类开口（`swing_door` / `rolling_door` / `sliding_door` / `open_passage` / `window` / `safety_gate` / `light_curtain` / `conveyor_pass_through`），严控开口中心/净宽下界/宿主归属，强制 **所有门/常开口/安全门/穿墙口 `sillHeightMm == 0`，仅 `window` 允许 `sillHeightMm > 0`**。
-3. **跨图与极端硬反例自动化门禁（扩展 `benchmarks/`）**：
-   - 保持 Wave 1 原 6 套确定性合成真值零回归（且其中高证据件升级为 `VERIFIED` 通过 committed 层门禁，纯单线房/匿名反例保持 `ASSUMED_PREVIEW` / 拒绝自动落位）；
-   - 新增 Wave 2 跨图硬反例确定性基准，至少覆盖：
-     1. `wide_polyline` + `SOLID`/`HATCH` 混合墙与多轨歧义墙反例；
-     2. 旋转厂房 `rect` + `circle` + `h_steel` 混合柱网 + 密集货架支脚反例；
-     3. 全类型门窗开口（含 `window` 窗台 vs `rolling_door`/`sliding_door`/`open_passage`/`light_curtain`/`conveyor_pass_through` 零窗台 + 窄缝非门洞负例）；
-     4. 多设备岛嵌套大容器父块 + 紧贴产线斜向真围栏 + 输送线外框反例 + 安全门双门柱保留校验；
-     5. 全图 `0` 层 `ByLayer` 同层同色综合极限图。
-   - 若期间获得老板授权的本机 `benchmarks/private_dwg/REAL-*.dwg` 与独立人工真值 `REAL-*.labels.json`，同步只读补跑真图盲测；若仍无授权素材，真图 / Track A+B / 老 `J:\VC` 对比继续如实标 `NOT_RUN`。
+1. **VC 5.1/5.2 专优三维几何预修剪 + 真实 3D 包络穿模实测（告别 `NOT_ASSESSED_3D`）**：
+   - **墙体 L / T / 十字 / 有界斜角接头预修剪**：在 C# 端预先算净支墙端点，确保支墙止于主墙外表面（含斜角有界修剪），导入 VC 后零互穿、零重叠闪面；
+   - **门窗开口三维拆分（不漏洞、不堵洞、仅窗带窗台）**：按 `clearWidthMm` / `clearHeightMm` / `sillHeightMm` / `heightMm` / `elevationMm` 生成精确 VC 可装配墙体分段、过梁（lintel，`elevationMm = sillHeightMm + clearHeightMm`）及**仅 `window` 带窗台（sill，`elevationMm = 0, heightMm = sillHeightMm`）**，所有门/常开口/安全门/光幕/穿墙口零窗台、三维通行净空全通；
+   - **柱墙三维协调**：嵌墙柱（`embeddedInWall: true`）与所穿墙段完成三维切让或无重叠分段，杜绝柱与墙体积互穿；
+   - **VC `Generic Fence` 非整模数精确分段 + 同锚去重柱保门柱**：支持非整模数长度（如 `3370mm`）按 VC 参数围栏规则精确分段，同锚拐角立柱自动去重（`keepStartPost` / `keepEndPost`），且**严禁误删安全门双侧门柱**；
+   - **3D 实体包络穿模实测门禁**：在 C# 引擎与 `benchmarks/` 评分器中实现面向三维定向长方体/圆柱/H 型钢包络（含完整 Z 区间 `[elevationMm, elevationMm + heightMm]`、过梁/窗台段、围栏立柱与已映射设备 3D 包围盒）的**真实 3D 碰撞/穿模实测**，使 `threeDimensionalClashes` 从 `NOT_ASSESSED_3D` 进化为实测数值（目标 `0` 穿模，同时如实标注为基于蓝图几何的 3D 参数包络穿模检测，VC 原生 `.vcmx` mesh 装配校验留待 Wave 4）。
+2. **高频设备块族映射 + C# 加速只读接入 `prebuilt_topview.sqlite`（4,311 件官方顶视库）**：
+   - **高频重复块一次映射批量克隆**：在 C# 端提取叶子设备块定义（`blockFamily`）及其规范 2D 轮廓特征、每台实例的 `centerMm`、精确 `yawDeg`（严格处理 `INSERT` 旋转/缩放/镜像/基点，杜绝 90°/180° 朝向翻转）与 `sizeMm`，同块族归入统一 `groupId`（`kind = "equipment_family"`），输出至 `blueprint.v1.json` 的 `equipment` 数组，供 Wave 4 VC 端高效 clone；
+   - **C# 只读加速复用 `prebuilt_topview.sqlite`（严禁入 Git）**：
+     - 仅通过 CLI 可选参数（如 `--topview-db <只读路径>`）接入已脱敏的官方顶视库（可只读引用本机脱敏缓存或测试用合成微型 sqlite 夹具；**绝不将任何 `.sqlite` 提交入仓库、绝不硬编码绝对路径、绝不修改 `J:\VC`**）；无库/缺路径时必须 100% 优雅降级零报错；
+     - **严控摆放正确度（宁缺毋滥）**：仅当轮廓相似度 + 物理长宽尺度匹配 + 朝向非歧义性（有向件如输送线/机器人严格判向，对称/近矩形歧义件严禁瞎猜 180°）+ 与次优候选存在显著置信间隔（margin）同时达标时，才允许进入 `VERIFIED` 并给出 `vcCatalogHint`；**严防板条箱/托盘/料架误判成 AGV/机器人等低级错认**，灰区与歧义块族一律留 `ASSUMED_PREVIEW` 或 `RED_UNRESOLVED`！
+3. **契约兼容与自动化门禁扩展（`benchmarks/`）**：
+   - 严格保持 `schemas/blueprint.v1.schema.json` 向后兼容（不破坏既有必填字段与枚举，Wave 1 + Wave 2 全部 15/15 确定性合成基准零回归）；
+   - 新增 Wave 3 确定性合成基准与反例（全图 `0` 层 / 脱敏），至少覆盖：
+     1. **三维接头预修剪与 3D 零穿模**：L / T / 十字 / 有界斜角墙体 + 嵌墙柱三维切让 + 门洞过梁（零窗台）与窗洞（过梁+窗台）三维净空；
+     2. **非整模数围栏精确分段**：含 `3370mm` 等非整模数跨段、拐角同锚去重柱与安全门双侧门柱强制保留校验；
+     3. **高频重复块族批量映射 + 朝向校验**：重复输送线/设备块族在 0°/90°/180°/270°/斜角旋转下的批量识别与严格 `yawDeg` 判向（零 90°/180° 翻转错摆）；
+     4. **板条箱 vs AGV / 近矩形歧义负例**：验证高置信阈值与 margin 闸门在近矩形/对称件上 **0 误判进入 `VERIFIED`**，且验证只读微型顶视 sqlite 检索 + 无库优雅降级双路径；若本机存在已脱敏只读官方顶视库（如从 `J:\VC` 只读测试），可附带独立本机检索耗时与脱敏命中验证（绝不写入绝对路径或 `.sqlite` 入仓）。
 
-#### Wave 2 准出硬标准（摆放正确度五维计分）
-- **Committed（`VERIFIED`）层**：全部高证据墙/柱/围栏/开口进入 `VERIFIED`，达到 **0 错摆、0 朝向错误、0 高证据关键漏件、0 2D 平面重叠/堵洞/重复围栏**，墙厚 MAE ≤ 20 mm；
-- **Including Preview（`VERIFIED + ASSUMED_PREVIEW`）层**：单线外墙/房间等灰区完整召回，**0 错摆**（5S 划线 / 货架支脚 / 输送线外框 / 匿名无证据闭合环一律 0 误摆进 `VERIFIED`）；
-- **诚实口径**：3D 穿模继续如实记 `NOT_ASSESSED_3D / null`（留待 Wave 3 实测）；
-- **工程与红线**：`.NET Release` 0 errors / 0 warnings；引擎自测与基准评分单测 100% 通过；严格符合 `schemas/blueprint.v1.schema.json`；`vc_plugin/` 与 `J:\VC` 零污染；无私密路径/图纸/大权重入仓；交付时更新 `docs/collab/TO_GEMINI.md` 为 `Status: READY_FOR_GEMINI`（附 `TestedCommit`、`TestedTree`、报告/自测日志/DLL SHA-256 与 15m SVG 路径）。
+#### Wave 3 准出硬标准（摆放正确度五维计分）
+- **Committed（`VERIFIED`）层**：高证据墙/柱/围栏/开口/设备全部准确落位，达到 **错摆 0 / 朝向错 0 / 高证据关键漏件 0 / 3D 蓝图包络穿模 0**；
+- **反例与灰区**：板条箱/近矩形歧义件、对称朝向歧义件、单线墙、5S 划线、输送线外框、货架支脚一律 **0 误摆进 `VERIFIED`**；
+- **诚实口径**：明确标注 `threeDimensionalClashes = 0` 的实测范围（基于蓝图参数 3D 实体包络），VC 5.1/5.2 原生 `.vcmx` 装配与真图盲测仍如实标待验/`NOT_RUN`（除非获准真图已落盘）；
+- **工程与红线**：`.NET Release` 0 errors / 0 warnings；全部引擎自测与评分套件 100% 通过；严格符合 `schemas/blueprint.v1.schema.json`；`vc_plugin/` 与 `J:\VC` 零修改；仓库零 `.sqlite`/`.dwg`/`.dxf`/`.vcmx`/权重/私密路径；交付时更新 `docs/collab/TO_GEMINI.md` 为 `Status: READY_FOR_GEMINI`（附 `TestedCommit`、`TestedTree`、报告/自测日志/DLL SHA-256 与 15m SVG 路径）。
 
 ---
-
-### Wave 3 · `CAD2VC-003`（高精度设备映射 + C# 顶视复用 + VC 三维拓扑预修剪）
-- 高频重复块定义一次映射批量克隆；将 `J:\VC` 已脱敏的 **4,311 件官方顶视库（`prebuilt_topview.sqlite`）** 接入 C# 端高速检索，严格高置信度把关（宁缺毋滥，严防板条箱误判 AGV 等低级错认）；
-- 在 C# 端完成全部 **VC 5.1/5.2 三维几何预修剪**：墙角 L/T/十字/有界斜角支墙止于主墙面零穿模、门洞绝不填窗台仅窗带窗台、参数围栏非整模数（如 `3370mm`）精确分段且同锚去重柱不删门柱，引入 3D 包围盒/几何穿模实测门禁。
 
 ### Wave 4 · `CAD2VC-004`（极薄 VC 5.1 / 5.2 原生插件壳 + 丝滑一键成品）
 - 精准借鉴移植 `J:\VC` 精华：纯 `WM_TIMER`（30ms）时间片微批装配防黑屏、相机回读安全校验、纯标准库 Win32 `ctypes` 右下角非阻塞 HUD（零 `tkinter`/第三方库）、`AutoLayout_Managed` 幂等清场与原子回滚；
-- 实现零卡顿**整组级确认/纠偏**（外墙环 / 主柱网 / 产线围栏环 / 问题号导航 + 本地 15m SVG 切片，绝不弹重型整图 2D 看图器），打通 VC 一键读 DWG → 精确三维工厂成品全流程。
+- 实现零卡顿**整组级确认/纠偏**（外墙环 / 主柱网 / 产线围栏环 / 设备块族 / 问题号导航 + 本地 15m SVG 切片，绝不弹重型整图 2D 看图器），打通 VC 一键读 DWG → 精确三维工厂成品全流程。
 
 ### Wave 5 · `CAD2VC-005`（全链路端到端精度总检 + 四份离线便携安装包交付）
 - 构建并审计 **VC 5.1 / 5.2 完整版与轻量版共 4 份离线便携安装包**（落盘 `J:\CAD2VC\dist\`，内置自包含 C# 引擎，0 私密路径、0 私有图纸、0 权重入仓、中文路径离线冷启校验）；

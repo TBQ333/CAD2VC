@@ -1,9 +1,9 @@
 {
   "project": "CAD2VC",
-  "phase": "Wave 2",
-  "active_task": "CAD2VC-002",
+  "phase": "Wave 3",
+  "active_task": "CAD2VC-003",
   "status": "ASSIGNED",
-  "last_merged_task": "CAD2VC-001",
-  "last_merged_commit": "fcc663810cab5ab35c58cef91a2f5fe82502b1ff",
+  "last_merged_task": "CAD2VC-002",
+  "last_merged_commit": "9169d2553596fc9d3d0f421c0a0c966516f8b5c7",
   "legacy_reference_readonly": "J:\\VC"
 }

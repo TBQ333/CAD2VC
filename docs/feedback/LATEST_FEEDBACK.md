@@ -1,22 +1,25 @@
 # LATEST_FEEDBACK — `CAD2VC` 主控终审反馈
 
 - **Status**: `PASS_MERGED`
-- **Task**: `CAD2VC-001`（Wave 1 / Phase 0）
-- **TestedCommit**: `fcc663810cab5ab35c58cef91a2f5fe82502b1ff`（代码基线 `4878649b4be65a1838bdf36f6362a7733f703ef8`，Tree `c4a194ade3d105993f85e0b4643a25629c4c5ca5`）
+- **Task**: `CAD2VC-002`（Wave 2 / 5）
+- **TestedCommit**: `9169d2553596fc9d3d0f421c0a0c966516f8b5c7`（代码基线 `d209ae7ba87b705bdfb90c4f02d5f4dfa5117bc5`，Tree `89b0138555bc043012ee98afdd7380a5634dfe71`）
 - **MergedInto**: `main`（fast-forward）
-- **NextWave**: `CAD2VC-002`（Wave 2 / 5，已正式签发，见 `docs/collab/TO_DOT.md`）
+- **NextWave**: `CAD2VC-003`（Wave 3 / 5，已正式签发，见 `docs/collab/TO_DOT.md`）
 
 ## 轻量终审结论
-1. **核心架构与摆放正确度核验通过**：
-   - Track A 正式定型为纯离线 `.NET 8` + `ACadSharp` 空间拓扑主核（`recognitionMode = "spatial_offline"`）：解析式双边有向距离中轴脊（`Walls.cs`）、半边平面分割与见证门洞桥接（`Arrangement.cs` / `Spaces.cs`）、叶子设备块归属剥离（`Decode.cs`）、非正交周期柱网与货架支脚排斥（`Spatial.cs`）、500mm 空间密度聚类与安全围栏外缘拓扑，无硬编码图层名。
-   - 6/6 确定性合成基准（含叶块内输送线标注反例）全绿，含预览层（`ASSUMED_PREVIEW`）：**摆对 36 / 错摆 0 / 朝向错 0 / 关键漏件 0 / 墙厚 MAE 0 mm（5 样本）/ 二维重叠·堵洞·重复围栏均 0**；自动确认层（`VERIFIED`）如实记 `0/36`，3D 穿模如实记 `NOT_ASSESSED_3D / null`；Track A+B、老 `J:\VC` 同输入对照及获准真图盲测均如实记 `NOT_RUN`。
-2. **证据完整性与 SHA-256 核对全中**：
-   - `benchmarks/out/dot-authored-r3-final/report.json`：`19951AAAC505F91B7DFE4AF29CBD97C8C4F1CD49FE065B9DD9B9D56732F4BBB9`（一致）；
-   - `engine/obj/CAD2VC-001-E764B897-selftest.txt`：`0225C4813C6158E56134EDB332C320BF3EAE1CB99B1A3E0D1D802C2459209C8E`（`PASS total=26`，一致）；
-   - `engine/bin/Release/net8.0/CAD2VC.dll`：`E764B89773D389D0E8B5E634ADBD1D63EE79743E9747E1A85EEF1A5895F2592B`（一致）；
-   - 6 张 15m 评分对照 SVG、16 张 C# 15m 局部切片 SVG 及 6 份 `blueprint.v1.json` 抽检真实有效且符合 `schemas/blueprint.v1.schema.json`。
-3. **合规与脱敏红线全绿**：
-   - `vc_plugin/` 保持纯净零第三方依赖；老仓库 `J:\VC` 零修改；仓库内无 `.dwg/.dxf/.vcmx/.pth/.onnx/.sqlite/.dll/.exe/.zip`，无私密绝对路径与凭证泄露；无 AI 署名 trailer。
+1. **核心算法与 `VERIFIED` 自动落位闸门核验通过**：
+   - 新增 `engine/Commitment.cs`（高证据分层晋级 + 全局损失/平面重叠/障碍阻断阻拦）、`engine/Apertures.cs`（8 类全开口 + 独立门柱/窗台/净宽下界证明）、`engine/Clearance.cs`（含已剥离图元在内的独立物理障碍净空检查，不拼接被截断两段空间）、`engine/Fills.cs`（O(n) `SOLID`/`HATCH` 实体墙提取与镜像/非均匀缩放拒绝）及 `engine/Sections.cs`（12 顶点旋转闭合 H 型钢截面识别），逻辑严密且无硬编码图层名。
+   - **15/15 确定性合成门禁全绿（`strictSyntheticGate: PASS`）**：
+     - 原 Wave 1 六图逐字节无回归：Committed `28/28`、含预览 `36/36`；
+     - Wave 2 新增五张基础图：Committed `61/61`、含预览 `65/65`；合计 11 独立基础图 **Committed `89/89`（墙 29 / 柱 22 / 围栏 25 / 开口 13）、含预览 `101/101`**；4 个障碍变体未受影响的 122 件单独计列，4 处障碍分别按连续净宽上界 `465/465/600/1200 mm` 拒绝自动确认；
+     - 两层均做到 **错摆 0 / 朝向错 0 / 高证据关键漏件 0 / 二维重叠·堵洞·重复围栏 0 / 墙厚 MAE ≈ 0 mm**；8 类开口全齐（`missingKinds: []`，仅 `window` 带 `sillHeightMm = 920`，其余 7 类均为 `0`）；单线墙/匿名反例严格留在预览或拒认，不误晋级 `VERIFIED`。
+2. **证据真实性与 SHA-256 核对全中**：
+   - `benchmarks/out/dot-wave2-clearance-final/report.json`：`C17B6A6CDC3E2468B66BF43DF7338D39A9FA535E636F7CF63242A17624CCDD50`（一致）；
+   - `engine/obj/CAD2VC-002-4D6E5974-selftest.txt`：`2E8A253FBD3AC6C3951E5F56E5B5408F0A168A5C581DABCE768D3C9FCD9DA272`（`PASS total=48`，一致）；
+   - `engine/bin/Release/net8.0/CAD2VC.dll`：`4D6E5974749BEBE4B2E86B918E089DB912DFC4F69AB5B5FDC8298599576EDA21`（一致）；
+   - 同目录 209 张 SVG 与 15 份 `blueprint.v1.json` 完整存在，抽检 `w2-opening-gallery` 蓝图与 15m 对照 SVG 真实有效。
+3. **红线与口径诚实度全绿**：
+   - `vc_plugin/`、老仓库 `J:\VC`、`schemas/blueprint.v1.schema.json` 均零违规改动；仓库无 `.dwg/.dxf/.vcmx/.pth/.onnx/.sqlite/.dll/.exe/.zip` 与私密路径；3D 穿模如实记 `NOT_ASSESSED_3D / null`，真图 / Track A+B / 老 VC 对照如实记 `NOT_RUN`。
 
 ## 下一步指令
-立即启动 **Wave 2 · `CAD2VC-002`**（见 `docs/collab/TO_DOT.md`）：在严守“摆放正确度第一优先级”下，对高证据双线/宽多段线/实体墙、旋转多形态周期柱网、确证安全围栏与全类型净宽门窗洞开放 `VERIFIED` 自动落位，同时守住灰区不强行自动落位与跨图硬反例 0 错摆 / 0 朝向错 / 0 高证据漏件。
+立即启动 **Wave 3 · `CAD2VC-003`**（见 `docs/collab/TO_DOT.md`）：完成 C# 端 **VC 5.1/5.2 三维几何预修剪与 3D 实体包络零穿模实测** + **高频设备块族映射与 C# 加速复用 4,311 件只读官方顶视库（严控高置信度与朝向正确，缺库优雅降级，严禁 `.sqlite` 入仓）**。
