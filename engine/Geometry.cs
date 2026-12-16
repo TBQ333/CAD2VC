@@ -1,0 +1,109 @@
+namespace Cad2Vc;
+
+// All geometry is in model-space millimetres. No snapped coordinate replaces the source.
+internal readonly record struct V(double X, double Y)
+{
+    public static V operator +(V a, V b) => new(a.X + b.X, a.Y + b.Y);
+    public static V operator -(V a, V b) => new(a.X - b.X, a.Y - b.Y);
+    public static V operator *(V p, double n) => new(p.X * n, p.Y * n);
+    public double Dot(V b) => X*b.X + Y*b.Y;
+    public double Cross(V b) => X*b.Y - Y*b.X;
+    public double Length => Math.Sqrt(Dot(this));
+    public double Distance(V b) => (b-this).Length;
+    public V Unit => this * (1 / Length);
+    public V Left => new(-Y, X);
+    public double Angle => Math.Atan2(Y,X);
+    public static V Polar(double a) => new(Math.Cos(a),Math.Sin(a));
+    public double[] XY => [X, Y];
+    public bool Valid => Math.Abs(X) <= 1e12 && Math.Abs(Y) <= 1e12;
+}
+
+internal readonly record struct Seg(V A, V B, string Id, double Width=0)
+{
+    public double Length => A.Distance(B);
+    public V D => B-A;
+    public V U => D.Unit;
+    public V Mid => (A+B)*.5;
+    public double Dist(V p) => (A+U*Math.Clamp((p-A).Dot(U),0,Length)).Distance(p);
+    public Box Box => Box.Of(A,B);
+}
+
+internal readonly record struct Box(V Min, V Max)
+{
+    public static Box Of(V a, V b) => new(new(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y)),new(Math.Max(a.X,b.X),Math.Max(a.Y,b.Y)));
+    public Box Add(V p) => new(Of(Min,p).Min,Of(Max,p).Max);
+    public Box Grow(double r) => new(Min-new V(r,r),Max+new V(r,r));
+    public bool Contains(V p) => Min.X<=p.X && Min.Y<=p.Y && p.X<=Max.X && p.Y<=Max.Y;
+    public bool Touch(Box b) => Min.X<=b.Max.X && Min.Y<=b.Max.Y && Max.X>=b.Min.X && Max.Y>=b.Min.Y;
+    public V Mid => (Min+Max)*.5;
+    public V Size => Max-Min;
+    public static Box Around(IEnumerable<V> points)
+    {
+        using var it=points.GetEnumerator();
+        if(!it.MoveNext()) return default;
+        Box box=new(it.Current,it.Current);
+        while(it.MoveNext()) box=box.Add(it.Current);
+        return box;
+    }
+}
+
+// Median AABB tree. Long entities do not get duplicated into thousands of grid cells.
+internal sealed class Index<T>
+{
+    readonly T[] items;
+    readonly Func<T,Box> locate;
+    sealed record Node(Box Bounds, int Lo, int Hi, Node? A=null, Node? B=null);
+    readonly Node? root;
+    public Index(IEnumerable<T> source, Func<T,Box> locate)
+    {
+        this.locate=locate;
+        items=source.ToArray();
+        root=items.Length>0?Build(0,items.Length):null;
+    }
+    Node Build(int lo, int hi)
+    {
+        var box=locate(items[lo]);
+        for(int i=lo+1;i<hi;i++)
+        {
+            var b=locate(items[i]); box=box.Add(b.Min).Add(b.Max);
+        }
+        if(hi-lo<=12) return new(box,lo,hi);
+        bool x=box.Size.X>=box.Size.Y;
+        double Key(T a)=> x?locate(a).Mid.X:locate(a).Mid.Y;
+        Array.Sort(items,lo,hi-lo,Comparer<T>.Create((a,b)=>Key(a).CompareTo(Key(b))));
+        int mid=(lo+hi)/2;
+        return new(box,lo,hi,Build(lo,mid),Build(mid,hi));
+    }
+    public IEnumerable<T> Query(Box search)
+    {
+        if(root==null) yield break;
+        Stack<Node> stack=new();
+        stack.Push(root);
+        while(stack.TryPop(out var n))
+        {
+            if(!n.Bounds.Touch(search)) continue;
+            if(n.A!=null) { stack.Push(n.B!); stack.Push(n.A); continue; }
+            for(int i=n.Lo;i<n.Hi;i++)
+                if(locate(items[i]).Touch(search)) yield return items[i];
+        }
+    }
+}
+
+internal sealed record Section(V Center,double Width,double Depth,double Yaw,string Shape,string Id);
+internal sealed record Sweep(V Center,double Radius,V End1,V End2,string Id);
+internal sealed record Label(V At,bool Room,bool Mark,bool Safety,bool Transport,string Id);
+
+internal sealed class Plan
+{
+    public readonly List<Seg> Edges=[];
+    public readonly List<Section> Sections=[];
+    public readonly List<Sweep> Arcs=[];
+    public readonly List<Label> Labels=[];
+    public readonly List<Box> Devices=[];
+    public readonly Dictionary<string,int> Loss=[];
+    public int Count, InsUnits;
+    public void Miss(string reason,int count=1) => Loss[reason]=Loss.GetValueOrDefault(reason)+count;
+    public Box Extents => Box.Around(Edges.SelectMany(s=>new[]{s.A,s.B})
+        .Concat(Sections.Select(s=>s.Center)).Concat(Labels.Select(t=>t.At))
+        .Concat(Devices.SelectMany(s=>new[]{s.Min,s.Max})));
+}

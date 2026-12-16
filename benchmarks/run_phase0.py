@@ -1,0 +1,372 @@
+"""Run CAD2VC Phase 0 comparisons in its ignored local evidence directory."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import html
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+from time import perf_counter
+
+from fixtures import CONTROL_FACTORIES, FACTORIES, synthesize, write_json
+from score_blueprint import PREVIEW, ROOMS, ValidationError, read_json, score
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BENCH_DIR = ROOT / "benchmarks"
+SAFE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\Z")
+CASE_NAME = re.compile(r"REAL-[A-Z0-9][A-Z0-9_-]{0,30}\Z")
+
+
+def child_path(root, *parts):
+    root, candidate = root.absolute(), root.joinpath(*parts).absolute()
+    if candidate == root or ".." in candidate.parts or not candidate.is_relative_to(root):
+        raise ValidationError("requested path escapes its declared benchmark directory")
+    # Don't resolve aliases before inspecting them: a junction into another run would
+    # otherwise look like an ordinary contained path, and an out-of-case SVG could pass.
+    for prefix in (*reversed(candidate.parents), candidate):
+        try:
+            item = prefix.lstat()
+        except FileNotFoundError:
+            break
+        if (stat.S_ISLNK(item.st_mode) or getattr(item, "st_file_attributes", 0) &
+                getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+            raise ValidationError("benchmark paths cannot use symlinks or junction/reparse points")
+    return candidate
+
+
+def name(s):
+    if not SAFE_NAME.fullmatch(s) or s in (".", ".."):
+        raise ValidationError("invalid sanitized output/run identifier")
+    return s
+
+
+def cli_command(engine, drawing, out, svg_dir, alias):
+    launch = ["dotnet", str(engine)] if engine.suffix.lower() == ".dll" else [str(engine)]
+    return [*launch, "recognize", "--input", str(drawing), "--output", str(out), "--svg-dir",
+            str(svg_dir), "--source-label", alias]
+
+
+def _rss_sampler():
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        class MemoryCounters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+                (field, ctypes.c_size_t) for field in ("PeakWorkingSetSize", "WorkingSetSize",
+                   "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                   "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+        fn = ctypes.WinDLL("psapi", use_last_error=True).GetProcessMemoryInfo
+        fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(MemoryCounters), wintypes.DWORD]
+        fn.restype = wintypes.BOOL
+
+        def win(p):
+            counters = MemoryCounters()
+            counters.cb = ctypes.sizeof(counters)
+            if fn(int(p._handle), ctypes.byref(counters), counters.cb):
+                return counters.PeakWorkingSetSize
+            return None
+        return win, "windows_child_peak_working_set"
+    if Path("/proc/self/status").exists():
+        def proc(p):
+            try:
+                status = Path(f"/proc/{p.pid}/status").read_text(encoding="ascii")
+                KB = re.search(r"^VmHWM:\s+(\d+)\s+kB$", status, re.MULTILINE)
+                return int(KB.group(1))*1024 if KB else None
+            except (OSError, ValueError):
+                return None
+        return proc, "linux_child_VmHWM"
+    return lambda _: None, "unavailable"
+
+
+def run_engine(engine, drawing, out, svg_dir, alias, log, timeout):
+    sample, method = _rss_sampler()
+    svg_dir.mkdir()
+    start = perf_counter()
+    peak = None
+    with log.open("xb") as stream:
+        # This invokes the exact plugin-facing binary with no shell; the input is read-only
+        # by caller contract. Inputs and stdout stay under ignored local directories.
+        proc = subprocess.Popen(cli_command(engine, drawing, out, svg_dir, alias), cwd=ROOT,
+            stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        while True:
+            sample_n = sample(proc)
+            if sample_n is not None:
+                peak = max(peak or 0, sample_n)
+            dt = perf_counter() - start
+            try:
+                code = proc.wait(timeout=max(.001, min(.10, timeout-dt)))
+                last = sample(proc)
+                if last is not None:
+                    peak = max(peak or 0, last)
+                break
+            except subprocess.TimeoutExpired:
+                if dt >= timeout:
+                    proc.kill()
+                    proc.wait()
+                    raise ValidationError("recognizer exceeded benchmark watchdog; no precision score")
+    elapsed = (perf_counter() - start)*1000
+    if code != 0 or not out.is_file():
+        raise ValidationError(f"recognizer exit={code} or no blueprint; see local engine.log")
+    return {"endToEndWallClockMs": round(elapsed, 3), "peakProcessBytes": peak,
+            "memoryMethod": method if peak is not None else "unavailable", "exitCode": code}
+
+
+def overlay_svg(output, blueprint, truth):
+    """15m local review plate: reference white, candidate blue (gold=preview), hard negatives red."""
+    x, y = truth["focusMm"]
+    fmt = lambda z: f"{z:.3f}"
+    vbox = " ".join(map(fmt, (x-7500, -y-7500, 15000, 15000)))
+    nodes = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vbox}" role="img">',
+             f'<title>{html.escape(truth["caseId"])}: 15 m local truth-versus-recognition slice</title>',
+             '<desc>White: authored truth. Gold: preview. Blue: committed. Red: known false targets. '
+             'Circles locate point objects; they are not physical radii.</desc>',
+             f'<rect x="{fmt(x-7500)}" y="{fmt(-y-7500)}" width="15000" height="15000" fill="#12151d"/>']
+
+    def draw(row, stroke, size, dash=None):
+        desc = html.escape(row["id"])
+        dash_arg = f' stroke-dasharray="{dash}"' if dash else ""
+        attr = f' fill="none" stroke="{stroke}" stroke-width="{size}"{dash_arg}'
+        if "startMm" in row:
+            a, b = row["startMm"], row["endMm"]
+            if max(a[0], b[0]) < x - 7500 or min(a[0], b[0]) > x + 7500 or \
+               max(a[1], b[1]) < y - 7500 or min(a[1], b[1]) > y + 7500:
+                return
+            nodes.append(f'<line x1="{fmt(a[0])}" y1="{fmt(-a[1])}" '
+                         f'x2="{fmt(b[0])}" y2="{fmt(-b[1])}"{attr}><title>{desc}</title></line>')
+        elif "centerMm" in row:
+            a, b = row["centerMm"]
+            if max(abs(a-x), abs(b-y)) > 7500:
+                return
+            nodes.append(f'<circle cx="{fmt(a)}" cy="{fmt(-b)}" r="{140 if dash else 190}"'
+                         f'{attr}><title>{desc}</title></circle>')
+
+    for r in truth["negative"]:
+        draw(r, "#ff6371", 68, "125 100")
+    for kind in truth["classes"]:
+        for r in truth[kind]:
+            draw(r, "#f6f2ed", 104)
+        for r in blueprint[kind]:
+            if r["status"] in PREVIEW:
+                draw(r, "#ffd15c" if r["status"] == "ASSUMED_PREVIEW" else "#6ad1ff", 54, "85 55")
+    nodes.append("</svg>")
+    output.write_text("\n".join(nodes)+"\n", encoding="utf-8")
+
+
+def sha256(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def _compare_args(values):
+    results = {}
+    for v in values:
+        alias, sep, folder = v.partition("=")
+        if not sep or alias not in ("AB", "LEGACY") or alias in results:
+            raise ValidationError("--compare requires unique AB=<name> or LEGACY=<name>")
+        # Import only approved, previously generated outputs inside local ignored out.
+        results[alias] = child_path(BENCH_DIR / "out", name(folder))
+    return results
+
+
+def real_inputs(aliases):
+    for alias in aliases:
+        if not CASE_NAME.fullmatch(alias):
+            raise ValidationError("real input must be registered through a sanitized REAL-* alias")
+        src_root = BENCH_DIR / "private_dwg"
+        drawing = [path for ext in (".dwg", ".dxf") if (path := child_path(src_root, alias+ext)).is_file()]
+        if len(drawing) != 1:
+            raise ValidationError(f"{alias}: one approved DWG or DXF is required")
+        yield alias, drawing[0], child_path(src_root, alias+".labels.json")
+
+
+def _one(alias, drawing, labels, out, engine, compare_dirs, schema, timeout):
+    truth = read_json(labels)
+    if truth.get("caseId") != alias:
+        raise ValidationError("the label's alias differs from the registered case id")
+    if alias.startswith("REAL-") and (truth.get("datasetKind") != "REAL_APPROVED_INDEPENDENT"
+        or not truth.get("annotationVersion") or not truth.get("approvalRef")):
+        raise ValidationError("real case requires approval reference and independent annotation version")
+    if sha256(drawing) != truth.get("inputSha256", "").lower():
+        raise ValidationError("the selected raw drawing is not the version independently labelled")
+    case_dir = child_path(out, alias)
+    case_dir.mkdir()
+    tracks = {}
+    blueprint_path = case_dir / "blueprint.v1.json"
+    runtime = run_engine(engine, drawing, blueprint_path, case_dir / "engine-slices",
+                         alias, case_dir / "engine.log", timeout)
+    blueprint = read_json(blueprint_path)
+    if blueprint.get("recognitionMode") != "spatial_offline":
+        raise ValidationError("mandatory offline Track A did not declare spatial_offline")
+    metrics = score(blueprint, truth, schema, source_label=alias, artifact_root=case_dir)
+    runtime["engineReportedElapsedMs"] = blueprint["source"]["elapsedMs"]
+    if "stageElapsedMs" in blueprint:
+        runtime["engineReportedStageElapsedMs"] = blueprint["stageElapsedMs"]
+    # No sample count from synthetic overlays is ever described as VC pictures or mesh QA.
+    overlay_svg(case_dir / "comparison-15m.svg", blueprint, truth)
+    tracks["A"] = {"status": "MEASURED", "runtime": runtime, "metrics": metrics,
+                   "localComparisonSvg": alias+"/comparison-15m.svg"}
+    if sha256(drawing) != truth["inputSha256"].lower():
+        raise ValidationError("drawing changed while being read; discard the result")
+    for track in ("AB", "LEGACY"):
+        if not (directory := compare_dirs.get(track)):
+            tracks[track] = {"status": "NOT_RUN", "reason": "no verified same-input comparison supplied"}
+            continue
+        try:
+            path = child_path(directory, alias, "blueprint.v1.json")
+            if not path.is_file():
+                tracks[track] = {"status": "NOT_RUN", "reason": "no verified same-input case supplied"}
+                continue
+            candidate = read_json(path)
+            comparison = score(candidate, truth, schema, source_label=alias, artifact_root=path.parent)
+            if track == "AB" and comparison["mode"] not in ("spatial_plus_dpss", "spatial_plus_cadspotting"):
+                raise ValidationError("the supplied AB blueprint does not exercise one of the optional models")
+        except (OSError, ValueError) as exc:
+            with (case_dir/"compare-errors.local.log").open("a", encoding="utf-8") as log:
+                print(f"{track}: {exc}", file=log)
+            tracks[track] = {"status": "REJECTED_NO_METRICS", "reason":
+                              "same-input provenance, contract, or local evidence unavailable/invalid"}
+            continue
+        # Imported adapters must preserve output statuses, coordinate units and exact raw-source hash.
+        # Time is not inferred from the blueprint of a different machine/call path.
+        tracks[track] = {"status": "IMPORTED_SAME_INPUT", "runtime": None,
+                         "metrics": comparison}
+    return {"caseId": alias, "datasetKind": truth["datasetKind"], "tracks": tracks}
+
+
+def summarize(cases):
+    answer = {}
+    for lane in ("committed", "includingPreview"):
+        totals, hard, complete = Counter(), Counter(), 0
+        geometry_counts = {c: Counter() for c in ROOMS}
+        thick, tight_expected, tight_missed = [], 0, 0
+        for item in cases:
+            if item.get("tracks", {}).get("A", {}).get("status") != "MEASURED":
+                continue
+            complete += 1
+            stats = item["tracks"]["A"]["metrics"][lane]
+            totals.update({k:v for k,v in stats["totals"].items() if v is not None})
+            hard.update(stats["hardNegatives"]["falsePredictionCounts"])
+            tight_expected += stats["hardNegatives"]["tightFenceTruthCount"]
+            tight_missed += stats["hardNegatives"]["tightFenceMisses"]
+            for c, row in stats["classes"].items():
+                geometry_counts[c].update({"truth": row["truth"], "predictions": row["predictions"],
+                                           "spatialMatches": row["spatialMatches"], "correct":len(row["correct"])})
+                if row["thicknessSampleCount"]:
+                    thick.append((row["wallThicknessMaeMm"], row["thicknessSampleCount"]))
+        expected_t = sum(n for _,n in thick)
+        for d in geometry_counts.values():
+            for dest, val in (("precision","predictions"), ("recall","truth")):
+                d[dest] = d["correct"]/d[val] if d[val] else None
+                d["spatial"+dest.title()] = d["spatialMatches"]/d[val] if d[val] else None
+        answer[lane] = {"measuredCaseCount": complete, "fiveCoreCounts": {
+                            "correctPlacements": totals["correctPlacementCount"],
+                            "wrongPlacements": totals["wrongPlacementCount"],
+                            "wrongOrientations": totals["wrongOrientationCount"],
+                            "missingKeyStructures": totals["criticalMissingCount"],
+                            "threeDimensionalClashes": None},
+                        "planarOverlapCount": totals["planarOverlapCount"],
+                        "inlineObstructionCount": totals["inlineObstructionCount"],
+                        "duplicateFenceSpanCount": totals["duplicateFenceSpanCount"],
+                        "classes": geometry_counts,
+                        "wallThicknessMaeMm":sum(m*n for m,n in thick)/expected_t if expected_t else None,
+                        "wallThicknessSampleCount": expected_t, "hardFalsePredictions": dict(hard),
+                        "tightFenceTruthCount": tight_expected, "tightFenceMisses": tight_missed}
+    return answer
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--engine", type=Path, help="built CAD2VC executable or plugin-facing DLL under engine/")
+    p.add_argument("--run-name", required=True, help="new sanitized evidence folder under benchmarks/out")
+    p.add_argument("--generate-only", action="store_true", help="create fixture DXFs and independent labels")
+    p.add_argument("--real", action="append", default=[], help="one explicitly approved REAL-* alias; repeatable")
+    p.add_argument("--compare", action="append", default=[], help="AB=<name> or LEGACY=<name> in benchmarks/out")
+    p.add_argument("--timeout", type=float, default=1800, help="watchdog, NOT a placement or release SLA")
+    p.add_argument("--enforce-synthetic", action="store_true",
+                   help="exit 2 when a strict authored synthetic fixture check does not pass")
+    args = p.parse_args(argv)
+    try:
+        run = child_path(BENCH_DIR/"out", name(args.run_name))
+        if not math.isfinite(args.timeout) or args.timeout <= 0:
+            raise ValidationError("watchdog must be finite and positive")
+        engine = None
+        if not args.generate_only:
+            if not args.engine:
+                raise ValidationError("supply --engine or use --generate-only")
+            engine = args.engine.resolve(strict=True)
+            if not engine.is_relative_to(ROOT/"engine") or engine.suffix.lower() not in (".dll", ".exe"):
+                raise ValidationError("engine must be a built DLL or EXE within CAD2VC engine/")
+        compare = _compare_args(args.compare)
+        pinned_engine_digest = sha256(engine) if engine is not None else None
+        schema = read_json(ROOT/"schemas"/"blueprint.v1.schema.json")
+        run.mkdir(parents=True, exist_ok=False)
+        synthetic = synthesize(run/"fixtures")
+        if args.generate_only:
+            print(f"FIXTURES_GENERATED {len(synthetic)} path={run.relative_to(ROOT).as_posix()}")
+            return 0
+        cases = []
+        real = list(real_inputs(args.real))
+        registered = [(dwg.stem, dwg, labels) for dwg, labels in synthetic] + real
+        if len({x[0] for x in registered}) != len(registered):
+            raise ValidationError("duplicate registered case alias")
+        for alias, drawing, truth in registered:
+            try:
+                cases.append(_one(alias, drawing, truth, run, engine, compare, schema, args.timeout))
+            except (OSError, ValueError) as exc:
+                # Exceptions can carry local paths; only private ignored logs record full details.
+                with (run/"errors.local.log").open("a", encoding="utf-8") as log:
+                    print(f"{alias}: {exc}", file=log)
+                cases.append({"caseId":alias, "status":"FAILED_NO_METRICS", "error":type(exc).__name__})
+        synth_results = cases[:len(synthetic)]
+        summary = summarize(synth_results)
+        notes = []
+        preview = summary["includingPreview"]
+        committed = summary["committed"]
+        if preview["measuredCaseCount"] != len(FACTORIES):
+            notes.append("SYNTHETIC_CASE_EXECUTION_OR_CONTRACT_BLOCK")
+        if preview["fiveCoreCounts"]["wrongPlacements"]:
+            notes.append("SYNTHETIC_PREVIEW_WRONG_PLACEMENTS")
+        if preview["fiveCoreCounts"]["missingKeyStructures"]:
+            notes.append("SYNTHETIC_PREVIEW_MISSING_CORE")
+        if preview["tightFenceMisses"] or preview["hardFalsePredictions"].get("CONVEYOR_FRAME"):
+            notes.append("FENCE_INTENDED_RECALL_OR_HARD_NEGATIVE_BLOCK")
+        if any(committed["hardFalsePredictions"].values()):
+            notes.append("FALSE_AUTO_PLACEMENT_BLOCK")
+        if preview["planarOverlapCount"] or preview["inlineObstructionCount"] or preview["duplicateFenceSpanCount"]:
+            notes.append("PLANAR_COLLISION_OR_OPENING_BLOCK")
+        mae = preview["wallThicknessMaeMm"]
+        if mae is None or mae > 20:
+            notes.append("WALL_THICKNESS_EVIDENCE_OR_MAE_BLOCK")
+        release = ["NOT_ASSESSED_3D", "OFFLINE_NETWORK_DENIAL_NOT_ENFORCED_BY_RUNNER",
+                   "HOST_NOT_TESTED"]
+        if not real:
+            release.append("NO_APPROVED_REAL_GROUND_TRUTH_RUN")
+        if any(r.get("status") == "FAILED_NO_METRICS" for r in cases[len(synthetic):]):
+            release.append("REAL_COMPARISON_FAILED")
+        if sha256(engine) != pinned_engine_digest:
+            raise ValidationError("engine binary changed during the comparison, do not use these results")
+        write_json(run/"report.json", {"benchmarkVersion":"cad2vc.phase0.v1",
+            "engineSha256":pinned_engine_digest, "syntheticSummary":summary,
+            "originalFiveControlSummary":summarize(synth_results[:len(CONTROL_FACTORIES)]),
+            "adversarialNewFixtureSummary":summarize(synth_results[len(CONTROL_FACTORIES):]),
+            "realSummary":summarize(cases[len(synthetic):]) if real else None,
+            "cases":cases, "strictSyntheticGate":"PASS" if not notes else "BLOCK",
+            "syntheticBlockers":notes, "releaseLimitations":release})
+        print(f"SYNTHETIC {'BLOCK' if notes else 'PASS'} cases={preview['measuredCaseCount']}/{len(FACTORIES)} "
+              f"report={run.relative_to(ROOT).as_posix()}/report.json")
+        return 2 if args.enforce_synthetic and notes else 0
+    except (ValidationError, OSError, ValueError) as exc:
+        print(f"CAD2VC benchmark blocked: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
