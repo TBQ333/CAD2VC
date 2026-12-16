@@ -33,11 +33,39 @@ def discover_engine(package_dir, *, engine=None, dotnet=None):
     for suffix in (".runtimeconfig.json", ".deps.json"):
         safe_path(candidate.with_name(candidate.stem+suffix))
     if dotnet is None:
-        dotnet = (Path(os.environ.get("ProgramW6432", os.environ.get("ProgramFiles", r"C:\Program Files")))/
-                  "dotnet"/"dotnet.exe" if os.name == "nt" else Path("/usr/share/dotnet/dotnet"))
+        # Developer DLL mode only. The portable bundle is self-contained
+        # and never needs a system runtime or PATH-based discovery.
+        programs = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles")
+        require(os.name == "nt" and programs, "DOTNET_PATH_REQUIRED")
+        dotnet = Path(programs)/"dotnet"/"dotnet.exe"
     host = safe_path(dotnet)
     require(host.name.lower() == ("dotnet.exe" if os.name == "nt" else "dotnet"), "DOTNET_NAME")
     return str(host), str(candidate)
+
+
+def discover_topview(package_dir, explicit=None):
+    """Return an optional vetted local read-only catalog path, never search."""
+    if explicit is not None:
+        try:
+            candidate = safe_path(explicit)
+            require(candidate.suffix.lower() == ".sqlite", "CATALOG_TYPE")
+            return candidate
+        except ContractError:
+            # Preserve the earlier optional explicit override behavior.
+            return None
+    root = safe_path(package_dir, directory=True)
+    cache = root/"cache"
+    try:
+        cache.lstat()
+    except FileNotFoundError:
+        return None
+    cache = safe_path(cache, directory=True)
+    candidate = cache/"prebuilt_topview.sqlite"
+    try:
+        candidate.lstat()
+    except FileNotFoundError:
+        return None
+    return safe_path(candidate)
 
 
 def _copy_source(src, dst, stop, deadline):
@@ -151,14 +179,9 @@ class EngineJob:
             dest = home/"blueprint.v1.json"
             cli = [*argv, "recognize", "--input", str(staged), "--output", str(dest),
                    "--svg-dir", str(home/"slices"), "--source-label", "CAD-INPUT"]
-            if self._database is not None:
-                try:
-                    db = safe_path(self._database)
-                    require(db.suffix.lower() == ".sqlite", "CATALOG_TYPE")
-                except ContractError:
-                    db = None
-                if db is not None:
-                    cli.extend(("--topview-db", str(db)))
+            db = discover_topview(self._package, self._database)
+            if db is not None:
+                cli.extend(("--topview-db", str(db)))
             if self._stop.is_set():
                 raise ContractError("ENGINE_CANCELLED")
             env = {k:v for k,v in os.environ.items() if k.upper() in ("SYSTEMROOT","WINDIR",

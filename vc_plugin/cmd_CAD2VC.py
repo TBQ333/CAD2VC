@@ -108,7 +108,7 @@ class Panel:
         self.panel.setOnCancel(self._close_callback)
         for key, label, value in (
                 ("drawing", "原始 DWG/DXF 本机路径", ""),
-                ("topview", "可选只读顶视库路径", ""),
+                ("topview", "可选顶视库覆盖（空白优先包内库）", ""),
                 ("group", "结构组 ID（确认或撤销）", ""),
                 ("issue", "问题号（相机与局部 SVG）", ""),
                 ("status", "CAD2VC 状态", "就绪；请填原始图纸路径"),

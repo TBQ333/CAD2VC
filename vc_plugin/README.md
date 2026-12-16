@@ -4,10 +4,10 @@
 
 ## 命令布局
 
-部署时保留 `vc_plugin/` 作为完整 Python 包，以 VC 的 Python 3 自定义命令机制加载 `vc_plugin/cmd_CAD2VC.py`。命令通过 `OnInit/OnExecute` 注册到 Home / Python 3；命令加载前不需要打开任何原图。可由已授权安装器显式传入 `CAD2VC_PLUGIN_ROOT` 指向同一个可信部署目录，不能把用户工作图纸目录当插件目录。Wave 5 负责四份便携包、版本注册与冷启动自验。
+部署时保留 `vc_plugin/` 作为完整 Python 包，以 VC 的 Python 3 自定义命令机制加载 `vc_plugin/cmd_CAD2VC.py`。命令通过 `OnInit/OnExecute` 注册到 Home / Python 3；命令加载前不需要打开任何原图。可由已授权安装器显式传入 `CAD2VC_PLUGIN_ROOT` 指向同一个可信部署目录，不能把用户工作图纸目录当插件目录。Wave 5 便携安装脚本按版本将入口放到用户的 Visual Components / 版本 / My Commands / Python 3 命令目录。关闭 VC 后安装，重开后从 Home / Python 3 调用，无须手填插件或引擎路径。此布局按两版既有启动脚本核对，真实 VC 界面仍待验证。
 
 - 引擎部署在 `vc_plugin/bin/CAD2VC.exe`，或同目录具有运行时配置及全部相邻依赖的 `CAD2VC.dll`（系统已有 .NET 8）；也支持部署目录下 `engine/` 中的同名文件。不通过 PATH 搜索任意 CAD2VC 程序，不从蓝图读取执行命令。
-- 测试或正式机器若有可信本地模型库，可显式传递顶视 *.sqlite` 路径。缺库不影响墙柱栏解析。不把目录绝对路径写进日志或提交历史。
+- 完整版在 `vc_plugin/cache/prebuilt_topview.sqlite` 放置已脱敏顶视库。顶视字段留空时只从这一个包内相对位置读取，无需填写绝对路径；轻量版不含库，仍可识别墙柱栏，不会假认设备。明确填写可信本机 `.sqlite` 可覆盖包内库。目录链接、重解析点和符号链接不会作为包内库或执行文件加载路径。
 - 同型号设备按已批准的实体目录安装。`vc_plugin/config/asset_index.json` 是用户或封包器维护的“目录 ID → 明确本地 .vcm/.vcmx 文件”映射；无可靠对应就拒放，绝不近似替代。蓝图不能给出磁盘载入路径。
 - 选择原始本机 DWG/DXF，先后台“分析（只读）”或“一键安全布置”。作业只将固定快照交给引擎，快照在任务结束后删除，原件不改；局部诊断、蓝图留在 `%LOCALAPPDATA%/CAD2VC/runs` 独立作业目录。源几何含未解决的相对参照时不能自动落位。
 - 明确填入组 ID 后可确认未冲突预览组或撤销本会话托管组；RED 不可批量确认。右下角 HUD 不抢焦；填入问题号可单独导航，打开安全解析过的 15m 本地 SVG。不会启动整图查看器。确认组本身不等同于功能安全验证。
