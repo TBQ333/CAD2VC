@@ -149,7 +149,12 @@ internal static class EquipmentRecognition
     static Decision Match(EquipmentOccurrence o,TopviewCatalog catalog)
     {
         var query=o.Profile;
-        if(query.Length<8 || query.Length>2048) return No("LOW_INFORMATION");
+        if(query.Length<8) return No("LOW_INFORMATION");
+        if(query.Length>32768) return No("PROFILE_LIMIT");
+        // A repeated drilled part can contain thousands of true edges.
+        // Spatial candidate filtering is exact: any interval explaining a
+        // source segment must intersect its tolerance-expanded bounds.
+        var queryIx=query.Length>2048?new Index<Seg>(query,s=>s.Box):null;
         double best=0,next=0,ratio=0;
         TopviewRow? winner=null;
         int turn=0;
@@ -166,7 +171,7 @@ internal static class EquipmentRecognition
                 if(Math.Max(Math.Abs(sx-1),Math.Abs(sy-1))>.08 || Math.Abs(sx/sy-1)>.01) continue;
                 try { basis??=row.Profile(); }
                 catch(Exception e) when(e is InvalidDataException or IOException) {return No("INVALID_CANDIDATE");}
-                if((budget-=2L*query.Length*basis.Length)<0) return No("COMPARISON_LIMIT");
+                if(queryIx==null&&(budget-=2L*query.Length*basis.Length)<0) return No("COMPARISON_LIMIT");
                 if(basis.Length<1) continue;
                 V Transform(V p)
                 {
@@ -175,7 +180,15 @@ internal static class EquipmentRecognition
                 }
                 var mapped=basis.Select(s=>new Seg(Transform(s.A),Transform(s.B),"")).ToArray();
                 double tol=Math.Clamp(.0005*Math.Max(o.Size.X,o.Size.Y),.4,2);
-                double fraction=Math.Min(Coverage(query,mapped,tol),Coverage(mapped,query,tol));
+                double fraction;
+                if(queryIx==null) fraction=Math.Min(Coverage(query,mapped,tol),Coverage(mapped,query,tol));
+                else
+                {
+                    var mappedIx=new Index<Seg>(mapped,s=>s.Box);
+                    fraction=Math.Min(Coverage(query,mapped,tol,mappedIx,ref budget),
+                        Coverage(mapped,query,tol,queryIx,ref budget));
+                    if(budget<0) return No("COMPARISON_LIMIT");
+                }
                 double deviation=Math.Max(Math.Abs(sx-1),Math.Abs(sy-1));
                 double score=fraction*(1-deviation*.5);
                 if(score>best)
@@ -204,6 +217,12 @@ internal static class EquipmentRecognition
     // increase the covered length. Both directions of coverage must pass.
     static double Coverage(Seg[] from,Seg[] against,double tol)
     {
+        long unlimited=long.MaxValue;
+        return Coverage(from,against,tol,null,ref unlimited);
+    }
+
+    static double Coverage(Seg[] from,Seg[] against,double tol,Index<Seg>? ix,ref long budget)
+    {
         double total=0,covered=0;
         List<(double Lo,double Hi)> hits=[];
         foreach(var s in from)
@@ -212,8 +231,10 @@ internal static class EquipmentRecognition
             double length=s.Length;
             total+=length;
             hits.Clear();
-            foreach(var t in against)
+            if(--budget<0)return 0;
+            foreach(var t in ix?.Query(s.Box.Grow(tol+.00001))??against)
             {
+                if(--budget<0)return 0;
                 var p=t.A-s.A;
                 var q=t.B-s.A;
                 if(Math.Abs(p.Cross(u))>tol || Math.Abs(q.Cross(u))>tol) continue;
@@ -295,6 +316,42 @@ internal static class EquipmentRecognition
         var contact=Assembly3dGeometry.BoxPoly(new(1050,0),new(1,0),100,100);
         var far=Assembly3dGeometry.BoxPoly(new(1050.1,0),new(1,0),100,100);
         return Touching(a,contact)&&!Touching(a,far);
+    }
+
+    internal static bool Cad007Check()
+    {
+        var box=new List<Seg>{
+            new(new(-1000,-300),new(1000,-300),"a"),new(new(1000,-300),new(1000,300),"b"),
+            new(new(1000,300),new(-1000,300),"c"),new(new(-1000,300),new(-1000,-300),"d"),
+            new(new(-700,0),new(500,0),"thin",2)};
+        var holes=Enumerable.Range(0,140).Select(i=>new Section(new(-900+i%20*50,-240+i/20*50),
+            12,12,0,"circle","drill"+i)).ToList();
+        var o=EquipmentOccurrence.Create("profile",3,"CONVEYOR",default,new(1,0),new(0,1),box,holes,false,
+            [new(new(200,100),15,new(215,100),new(200,115),"fillet")]);
+        if(o==null||!o.Exact||o.Profile.Length<=2048)return false;
+        using var compressed=new MemoryStream();
+        using(var z=new System.IO.Compression.ZLibStream(compressed,System.IO.Compression.CompressionLevel.Fastest,true))
+        using(var sink=new BinaryWriter(z))
+            foreach(var e in o.Profile)
+            {
+                foreach(var v in new[]{e.A.X,e.A.Y,e.B.X,e.B.Y})sink.Write((short)Math.Round(v*30));
+                sink.Write((short)0);
+            }
+        var row=new TopviewRow("FIXTURE","conveyors",o.Size,default,0,740,compressed.ToArray());
+        var catalog=new TopviewCatalog([row],"INDEXED");
+        var actual=Match(o,catalog);
+        if(actual.Row==null||actual.Score<.95||actual.Margin<.10||
+            Match(o with {Name="CRATE_AGV"},new([row with {Category="mobile robots"}],"INDEXED")).Row!=null||
+            Match(o with {Name="托盘"},new([row with {Category="mobile robots"}],"INDEXED")).Row!=null)return false;
+        var source=new Plan();
+        source.DeviceOccurrences.Add(o);
+        source.DeviceOccurrences.Add(o with {Path="other",Mirrored=true,Center=new(5000,0)});
+        source.DeviceOccurrences.Add(o with {Path="blocked",Center=new(8000,0)});
+        source.Obstructions.Add(new("unknown",Hull.Corners(new(new(8980,0),new(9020,60)))));
+        var r=new Result(source);Recognize(r,catalog,true);
+        return r.Equipment.Count==1&&r.Equipment[0].SourceId=="profile"&&
+               r.Issues.Any(i=>i.Detail=="EQUIPMENT_UNRESOLVED:REFLECTION_UNSUPPORTED")&&
+               r.Issues.Any(i=>i.Detail=="EQUIPMENT_UNRESOLVED:UNRESOLVED_OBSTRUCTION");
     }
 
     public static bool Check()

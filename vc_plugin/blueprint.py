@@ -259,6 +259,7 @@ class Blueprint:
         self._volumes = _index(_rows(asm, "volumes", 200000))
         self._segments = _index(_rows(asm, "fenceSegments", 200000))
         self._validate_assembly()
+        self._validate_structural_clearances(data)
         if asm["automatic3dPlacementAllowed"]:
             self._prerequisites()
             require(any(r["status"] == "VERIFIED" for r in self._volumes.values()),
@@ -397,6 +398,17 @@ class Blueprint:
             require(self._kinds.get(a) == "openings" and b in self._volumes and (a,b) not in seen, "CLEARANCE_LINK")
             seen.add((a,b))
             committed += int(self._owners[a]["status"] == self._volumes[b]["status"] == "VERIFIED")
+        self._conflicted_groups = set()
+        def hold(ident):
+            self._conflicted_groups.add(self._group_for(ident))
+            if self._kinds[ident] == "openings":
+                self._conflicted_groups.add(self._group_for(self._owners[ident]["peerHostId"]))
+        for item in material:
+            hold(self._volumes[item["a"]]["ownerId"])
+            hold(self._volumes[item["b"]]["ownerId"])
+        for item in clearance:
+            hold(item["openingId"])
+            hold(self._volumes[item["bodyId"]]["ownerId"])
         total = len(material)+len(clearance)
         if asm["status"] == "ASSESSED":
             require(type(asm.get("threeDimensionalClashes")) is int and asm["threeDimensionalClashes"] == total and
@@ -431,6 +443,120 @@ class Blueprint:
                     self._groups[owner]["status"] != "VERIFIED", "BLOCKING_RED_ISSUE")
         require(a["committedClashes"] == 0, "COMMITTED_CLASH")
 
+    def _structural_dependencies(self):
+        """Read existing topology links, not another pass at CAD geometry."""
+        from collections import defaultdict
+
+        links = defaultdict(set)
+        held = set()
+        rings = {}
+        def link(a, b):
+            if a != b:
+                links[a].add(b)
+                links[b].add(a)
+
+        for owner, kind in self._kinds.items():
+            row = self._owners[owner]
+            if kind == "openings":
+                link(owner, row["hostId"])
+                link(owner, row["peerHostId"])
+                refs = row.get("sourceIds")
+                minimum = 800 if row["kind"] in ("swing_door", "safety_gate") else 900
+                if (row["status"] not in ("ASSUMED_PREVIEW", "VERIFIED")
+                        or not isinstance(refs, list) or not 2 <= len(refs) <= 256
+                        or any(not isinstance(s, str) or not s.strip() or len(s) > 2048 for s in refs)
+                        or len(set(refs)) != len(refs) or row["clearWidthMm"] < minimum-.000001
+                        or abs(math.hypot(*row["axisMm"])-1) > .001):
+                    held.add(owner)
+            elif kind == "fences":
+                link(owner, rings.setdefault(row["groupId"], owner))
+
+        if rings:
+            posts = defaultdict(list)
+            def cell(p):
+                return tuple(math.floor(x/.04) for x in p)
+            for v in self._volumes.values():
+                if v["role"] == "fence_post":
+                    posts[cell(v["anchorMm"])].append((v["anchorMm"], v["ownerId"]))
+            def link_anchor(owner, point):
+                x, y = cell(point)
+                anchors = {key for i in range(x-1, x+2) for j in range(y-1, y+2)
+                           for p, key in posts.get((i,j), ()) if math.dist(point,p) <= .031}
+                if len(anchors) != 1:
+                    held.add(owner)
+                else:
+                    link(owner, anchors.pop())
+            spans = set()
+            for span in self._segments.values():
+                owner = span["ownerId"]
+                spans.add(owner)
+                for point in (span["startMm"], span["endMm"]):
+                    link_anchor(owner, point)
+            held.update(k for k, kind in self._kinds.items() if kind == "fences" and k not in spans)
+            for owner, row in self._owners.items():
+                if self._kinds[owner] == "openings" and row["kind"] == "safety_gate":
+                    for point in row["postAnchorsMm"]:
+                        link_anchor(owner, point)
+        return dict(links), held
+
+    def _propagate_structure_holds(self, held):
+        held = set(held)
+        pending = list(held)
+        while pending:
+            for other in self._structural_links.get(pending.pop(), ()):
+                if other not in held:
+                    held.add(other)
+                    pending.append(other)
+        return held
+
+    def _validate_structural_clearances(self, data):
+        self.engine_version = data.get("engineVersion")
+        self._preview_clear = {}
+        self._hard_held = set()
+        self._hard_groups = set()
+        legacy = self.engine_version in (None, "0.3.0") and not (
+            "previewPlanClear" in data or "structuralPlanClear" in data)
+        self._structural_links, invalid = self._structural_dependencies()
+        if legacy:
+            return
+        require(self.engine_version == "0.3.1", "PREVIEW_CLEARANCE_VERSION")
+        owners = {owner for owner, kind in self._kinds.items() if kind in ("walls", "columns", "fences")}
+        hard, preview = data.get("structuralPlanClear"), data.get("previewPlanClear")
+        for table in (hard, preview):
+            require(isinstance(table, dict) and table.keys() == owners and
+                    all(type(v) is bool for v in table.values()), "PREVIEW_CLEARANCE_CONTRACT")
+        require(all(not proved or hard[owner] for owner, proved in preview.items()),
+                "PREVIEW_CLEARANCE_CONTRADICTION")
+        self._preview_clear = preview.copy()
+        red = {issue.get("groupId") for issue in self._issues.values() if issue["severity"] == "RED"}
+        blocked = invalid | {owner for owner, proved in hard.items() if not proved or self._group_for(owner) in red}
+        for clash in self._assembly["clashes"]:
+            blocked.update(self._volumes[clash[key]]["ownerId"] for key in ("a","b")
+                           if self._kinds[self._volumes[clash[key]]["ownerId"]] != "equipment")
+        for hit in self._assembly["apertureIntrusions"]:
+            blocked.add(hit["openingId"])
+            body = self._volumes[hit["bodyId"]]["ownerId"]
+            if self._kinds[body] != "equipment":
+                blocked.add(body)
+        self._hard_held = self._propagate_structure_holds(blocked)
+        self._hard_groups = {self._group_for(owner) for owner in self._hard_held}
+
+    def authorize_undo_group(self, group, managed_owners):
+        """Do not leave a managed opening or shared-post assembly half supported."""
+        present = set(managed_owners)
+        # A gate may have no separate placed root. Its active two jambs
+        # still form a single dependency; expand via logical aperture IDs.
+        for owner, kind in self._kinds.items():
+            if kind == "openings":
+                row = self._owners[owner]
+                if row["hostId"] in present and row["peerHostId"] in present:
+                    present.add(owner)
+        for owner in present:
+            if self._group_for(owner) != group:
+                continue
+            require(not any(peer in present and self._group_for(peer) != group
+                            for peer in self._structural_links.get(owner, ())), "UNDO_DEPENDENCY_CLEAR_ALL")
+
     def authorize_auto(self):
         self._prerequisites()
         require(self._assembly["automatic3dPlacementAllowed"] is True, "AUTOMATIC_NOT_ALLOWED")
@@ -440,9 +566,12 @@ class Blueprint:
         self._prerequisites()
         group = self._groups.get(group_id)
         require(group is not None and group["status"] == "ASSUMED_PREVIEW", "GROUP_NOT_CONFIRMABLE")
-        require(self._assembly["threeDimensionalClashes"] == 0 and
+        # Every edge incident on the requested group is held, including those
+        # with already placed bodies. A disconnected conflict is not its veto.
+        require(group_id not in self._conflicted_groups and
                 not any(r["severity"] == "RED" and r.get("groupId") == group_id for r in self._issues.values()),
                 "GROUP_CONFLICT")
+        require(group_id not in self._hard_groups, "STRUCTURE_HARD_BLOCK")
         return True
 
     def batch(self, group_ids=None, confirm=False):
@@ -461,6 +590,8 @@ class Blueprint:
         result = []
         for group in active:
             for row in self._ordered.get(group, ()):
+                if row["ownerId"] in self._hard_held:
+                    continue
                 if (confirm and row["status"] == "ASSUMED_PREVIEW") or (not confirm and row["status"] == "VERIFIED"):
                     if row["role"] in ("lintel","sill"):
                         opening = self._owners[row["ownerId"]]
@@ -474,6 +605,137 @@ class Blueprint:
                     result.append(out)
         require(bool(result), "NO_PLACEABLE_MEMBERS")
         return tuple(result)
+
+    def _preview_owners(self):
+        """Consume the engine's owner-level clearance, never infer it from the label.
+        The engine may withhold an entire grid because one post hit an obstacle.
+        Keep all pieces of one owner, both jambs, and complete fence rings together.
+        """
+        self._prerequisites()
+        from collections import defaultdict
+
+        excluded = {i["groupId"] for i in self._issues.values() if i["severity"] == "RED"}
+        candidates = set()
+        blocked = set()
+        blocked.update(self._hard_held)
+        by_owner = defaultdict(list)
+        bodies = self._volumes
+        for v in bodies.values():
+            by_owner[v["ownerId"]].append(v)
+        for clash in self._assembly["clashes"]:
+            blocked.update(bodies[clash[k]]["ownerId"] for k in ("a", "b"))
+        for hit in self._assembly["apertureIntrusions"]:
+            blocked.update((hit["openingId"], bodies[hit["bodyId"]]["ownerId"]))
+
+        def sourced(row, count=1):
+            ids = row.get("sourceIds")
+            return (isinstance(ids, list) and count <= len(ids) <= 256 and
+                    all(isinstance(s, str) and 0 < len(s.strip()) <= 2048 for s in ids) and
+                    len(set(ids)) == len(ids))
+
+        def in_range(x, a, b):
+            return type(x) in (float, int) and a <= x <= b
+
+        def supported(owner, row, kind):
+            g = self._groups[row["groupId"]]
+            if (row["groupId"] in excluded or self._preview_clear.get(owner) is not True
+                    or row["status"] not in ("VERIFIED", "ASSUMED_PREVIEW")
+                    or (row["status"] == "VERIFIED" and not self._assembly["automatic3dPlacementAllowed"])
+                    or not sourced(row)):
+                return False
+            evidence = g.get("evidence")
+            if not isinstance(evidence, list) or not all(isinstance(e, str) for e in evidence):
+                return False
+            tags = set(evidence)
+            target = 2000 if kind == "fences" else 3000
+            parts = by_owner[owner]
+            if row.get("heightMm") != target or not parts:
+                return False
+            for part in parts:
+                lo, hi = (100, target-100) if part["role"] == "fence_panel" else (0, target)
+                if part["zMinMm"] != lo or part["zMaxMm"] != hi:
+                    return False
+            if kind == "columns":
+                return (g["kind"] == "column_grid" and g["memberCount"] >= 4 and
+                        tags == {"non_collinear_lattice", "occupied_corners", "rack_spacing_veto"} and
+                        row.get("shape") in ("rect", "circle", "h_steel") and
+                        all(in_range(row.get(k), 200, 1500) for k in ("widthMm", "depthMm")) and
+                        row.get("assumptionNote") == "height assumed")
+            length = math.dist(_xy(row.get("startMm")), _xy(row.get("endMm")))
+            if kind == "walls":
+                source = row.get("sourceKind")
+                return (g["kind"] == "wall_partition" and
+                        source in ("medial_axis_double", "wide_polyline", "hatch_solid") and
+                        tags == {source, "measured_common_support", "height_unconfirmed"} and
+                        sourced(row, 2 if source == "medial_axis_double" else 1) and
+                        in_range(row.get("thicknessMm"), 50, 1200) and 299.999 <= length <= 4000000 and
+                        in_range(row.get("elevationMm"), 0, 0) and
+                        row.get("assumptionNote") == "height and elevation assumed")
+            base = {"outside_dense_leaf_or_cluster", "supported_boundary"}
+            proof = {"safety_anchor", "swing_gap", "post_support", "modular_perimeter"}
+            return (g["kind"] == "fence_ring" and base < tags <= base | proof and
+                    0 < length <= 4000000 and row.get("assumptionNote") == "height assumed" and
+                    any(p["role"] == "fence_panel" for p in parts))
+
+        for owner, row in self._owners.items():
+            kind = self._kinds[owner]
+            if kind == "equipment":
+                continue
+            if kind == "openings":
+                minimum = 800 if row["kind"] in ("swing_door", "safety_gate") else 900
+                if (row["status"] in ("ASSUMED_PREVIEW", "VERIFIED") and sourced(row, 2)
+                        and abs(math.hypot(*row["axisMm"])-1) <= .001
+                        and row["clearWidthMm"] >= minimum-.000001
+                        and all(p["zMaxMm"] <= 3000 for p in by_owner[owner])):
+                    candidates.add(owner)
+                else:
+                    blocked.add(owner)
+                continue
+            if supported(owner, row, kind):
+                candidates.add(owner)
+            else:
+                blocked.add(owner)
+
+        return candidates - self._propagate_structure_holds(blocked)
+
+    def preview_counts(self):
+        kinds = ("walls", "columns", "fences")
+        safe = self._preview_owners()
+        counts = {kind:0 for kind in kinds}
+        held = 0
+        for owner, kind in self._kinds.items():
+            if kind not in kinds:
+                continue
+            if owner not in safe:
+                held += 1
+            else:
+                counts[kind] += 1
+        return counts, held
+
+    def preview_batch(self):
+        """Explicit bulk opt-in. No authority upgrade to the blueprint itself."""
+        import copy
+        safe = self._preview_owners()
+        result = []
+        for rows in self._ordered.values():
+            for row in rows:
+                if row["ownerId"] not in safe:
+                    continue
+                out = copy.deepcopy(row)
+                if out["status"] == "ASSUMED_PREVIEW":
+                    out["status"] = "USER_CONFIRMED"
+                result.append(out)
+        require(bool(result), "NO_SAFE_PREVIEW_STRUCTURES")
+        return tuple(result)
+
+    def catalog_demand(self):
+        """Only auto-authorized bodies have a right to request an asset lookup."""
+        ids = tuple(dict.fromkeys(self._owners[v["ownerId"]]["vcCatalogHint"]
+                                  for v in self._volumes.values()
+                                  if v["role"] == "equipment" and v["status"] == "VERIFIED"))
+        if ids:
+            self.authorize_auto()
+        return ids
 
     def slice(self, issue_id):
         issue = self._issues.get(issue_id) or self._groups.get(issue_id)

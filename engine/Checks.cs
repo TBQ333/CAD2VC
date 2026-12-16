@@ -239,6 +239,8 @@ internal static class Checks
         count+=Assembly3d.Check();
         Assert(EquipmentRecognition.Check(),"equipment mapping and offline fallback");
         TopologyChecks.Run();
+        int extra=Cad007Checks.Run()+Cad007LostChecks.Run();
+        Console.WriteLine($"PASS cad007={extra}");
         Console.WriteLine($"PASS total={count}");
         return 0;
     }

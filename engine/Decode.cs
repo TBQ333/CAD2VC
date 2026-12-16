@@ -101,7 +101,20 @@ internal sealed partial class Decode(bool captureEquipment=false)
                     break;
                 case Solid or Hatch:
                     if(Fills.Try(entity,w.At,id,out var axis,out var reason)) data.Filled.Add(axis);
-                    else if(entity is Solid solid&&Blockage.Solid(solid,w.At,out var blocker)) data.Obstructions.Add(new(id,blocker));
+                    else if(entity is Solid solid&&Blockage.Solid(solid,w.At,out var blocker))
+                    {
+                        data.Obstructions.Add(new(id,blocker));
+                        V x=blocker[1]-blocker[0],y=blocker[2]-blocker[1];
+                        if(Math.Min(x.Length,y.Length)>=30&&Math.Max(x.Length,y.Length)<200&&
+                           Math.Max(x.Length,y.Length)<1.4*Math.Min(x.Length,y.Length)&&
+                           Math.Abs(x.Unit.Dot(y.Unit))<.0001&&
+                           (blocker[0]+blocker[2]-blocker[1]-blocker[3]).Length<.01)
+                        {
+                            var post=new Section((blocker[0]+blocker[2])*.5,x.Length,y.Length,
+                                x.Angle*180/Math.PI,"rect",id);
+                            data.Sections.Add(post);data.SolidPostCandidates[id]=post;
+                        }
+                    }
                     else data.Miss(reason);
                     break;
                 case Line l when Math.Abs(l.StartPoint.Z)<Eps && Math.Abs(l.EndPoint.Z)<Eps:
@@ -169,10 +182,11 @@ internal sealed partial class Decode(bool captureEquipment=false)
         void Capture()
         {
             if(!captureEquipment || data.Edges.Count-begin>5000 || data.Sections.Count-start>512) return;
-            bool other=data.Arcs.Count!=arcStart||data.Filled.Count!=fillStart||
+            bool other=data.Arcs.Count-arcStart>256||data.Filled.Count!=fillStart||
                 data.Obstructions.Count!=obstructionStart||data.MissingGeometryCount!=lossStart;
             occurrence=EquipmentOccurrence.Create(path,blockHandle,blockName,w.Origin,w.X,w.Y,
-                data.Edges.GetRange(begin,data.Edges.Count-begin),data.Sections.GetRange(start,data.Sections.Count-start),other);
+                data.Edges.GetRange(begin,data.Edges.Count-begin),data.Sections.GetRange(start,data.Sections.Count-start),other,
+                other?null:data.Arcs.GetRange(arcStart,data.Arcs.Count-arcStart));
             Occurrence(occurrence);
         }
         if(leaf) Capture();
@@ -250,7 +264,26 @@ internal sealed partial class Decode(bool captureEquipment=false)
         for(int k=0;k<n;k++)
         {
             var a=vertices[k]; var b=vertices[(k+1)%vertices.Length];
-            if(Math.Abs(a.Bulge)>Eps) {data.Miss("BULGE");continue;}
+            if(Math.Abs(a.Bulge)>Eps)
+            {
+                // A signed quarter-circle bulge is a real hinge witness, not
+                // a chord across the gap. Reflection reverses its signed side.
+                var chord=b.P-a.P;
+                double bulge=w.X.Cross(w.Y)<0?-a.Bulge:a.Bulge;
+                if(w.Similar&&width==0&&a.S==0&&a.E==0&&
+                    Math.Abs(Math.Abs(4*Math.Atan(bulge))-Math.PI*.5)<.01)
+                {
+                    var center=(a.P+b.P)*.5+chord.Left*((1-bulge*bulge)/(4*bulge));
+                    double radius=center.Distance(a.P);
+                    if(radius is >=800 and <=5000 && center.Valid)
+                    {
+                        data.Arcs.Add(new(center,radius,a.P,b.P,id+":"+k));
+                        data.Info("BULGE_HINGE_CANDIDATE");
+                        continue;
+                    }
+                }
+                data.Miss("BULGE");continue;
+            }
             if(Math.Abs(a.S-a.E)>Eps || (!w.Similar&&(width!=0||a.S!=0))) {data.Miss("VARIABLE_WIDTH");continue;}
             Edge(a.P,b.P,id+":"+k,(width!=0?width:a.S)*w.X.Length);
         }

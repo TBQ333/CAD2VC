@@ -97,6 +97,7 @@ internal sealed partial class Assembly3d
         {
             if(++trimWork>1_000_000||result.Count>4096) {Miss("WALL_TRIM_BUDGET");return [];}
             if(!part.Bounds.Touch(cutter.Bounds)||!Hit(part,cutter)) {result.Add(part);continue;}
+            structureDependencies.Add((cutter.OwnerId,part.OwnerId));
             if(cp==null)
             {
                 var circle=cutter.Cylinder!;

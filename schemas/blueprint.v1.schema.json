@@ -6,6 +6,14 @@
   "type": "object",
   "required": ["schemaVersion", "source", "units", "groups", "walls", "columns", "fences", "openings", "equipment", "issues"],
   "properties": {
+    "structuralPlanClear": {
+      "description": "For all wall, column and fence owner IDs, true means the parameter plan has no known local hard obstruction, red group or held dependent material. False never authorizes placement. Does not verify surveyed dimensions or in-VC meshes.",
+      "type": "object"
+    },
+    "previewPlanClear": {
+      "description": "Same owner keys as structuralPlanClear. True additionally requires affirmative evidence for explicit safe-structure preview and implies structuralPlanClear=true. Missing legacy certificates do not authorize this preview.",
+      "type": "object"
+    },
     "schemaVersion": {
       "const": "blueprint.v1"
     },

@@ -3,6 +3,7 @@
 The native view, proprietary model import and geometry rendering are NOT_RUN
 in headless automation. This module does not silently substitute for assets.
 """
+from io import BytesIO
 import json
 import math
 import os
@@ -12,6 +13,8 @@ import tempfile
 import zlib
 from pathlib import Path
 import threading
+import time
+from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 import zipfile
 
@@ -48,65 +51,261 @@ def _local_file(value):
     return path
 
 
-def read_asset_index(file):
-    """User-selected JSON allowlist or VC resolver schema 3. Never read a blueprint URI."""
+_INDEX_BYTES = 24 * 1024 * 1024
+_INDEX_ROWS = 50000
+_MAX_DEMAND = 64
+_INDEX_SECONDS = 2.5
+_ASSET_VCID = re.compile(r"[a-z0-9_.:-]{1,150}\Z")
+
+
+def read_asset_index(file,demanded=None,live=lambda:True):
+    """Read an explicitly authorized local map, retaining only requested exact IDs."""
+    if not live():
+        return {}
     p=_local_file(file)
-    if p.suffix.lower()!=".json":
+    if not live():
+        return {}
+    if p.suffix.lower()!=".json" or p.stat().st_size>_INDEX_BYTES:
         raise ValueError
-    obj=json.loads(_bounded_read(p,64*1024*1024),object_pairs_hook=_pairs,parse_constant=_nonfinite)
+    if not live():
+        return {}
+    raw=_bounded_read(p,_INDEX_BYTES)
+    if not live():
+        return {}
+    obj=json.loads(raw,object_pairs_hook=_pairs,parse_constant=_nonfinite)
     if not isinstance(obj,dict):
         raise ValueError
     if "schema" in obj:
-        if obj["schema"]!=3 or not isinstance(obj.get("assets"),list) or len(obj["assets"])>50000:
+        if type(obj["schema"]) is not int or obj["schema"]!=3 or not isinstance(obj.get("assets"),list) or len(obj["assets"])>_INDEX_ROWS:
             raise ValueError
         rows=((x.get("vcid"),x.get("path")) for x in obj["assets"] if isinstance(x,dict)
               and not x.get("is_deprecated") and not x.get("is_template"))
     else:
-        if len(obj)>50000:
+        if len(obj)>_INDEX_ROWS:
             raise ValueError
         rows=obj.items()
     out={}
     for raw,path in rows:
+        if not live():
+            return {}
+        if not isinstance(raw,str):
+            continue
         key=_catalog_id(raw)
-        if (isinstance(raw,str) and re.fullmatch(r"[a-z0-9_.:-]{1,150}",key) and
-                isinstance(path,str) and path and len(path)<=2048):
-            # Ambiguity is not resolved by file ordering or revision guessing.
-            if key in out and out[key]!=path:
-                out[key]=None
-            else:
-                out[key]=path
+        if (not _ASSET_VCID.fullmatch(key) or (demanded is not None and key not in demanded) or
+                not isinstance(path,str) or not path or len(path)>2048):
+            continue
+        # Ambiguity is not resolved by ordering, path guessing or a lower
+        # priority cache; it is retained until the catalog is repaired.
+        if key in out and out[key]!=path:
+            out[key]=None
+        else:
+            out[key]=path
     return out
 
 
-def _asset_roots(versions):
-    """Only well-known installation subtrees for this command's VC version."""
-    def base(name):
-        value=os.environ.get(name)
-        return Path(value) if value and Path(value).is_absolute() else None
-    public,local,profile=map(base,("PUBLIC","LOCALAPPDATA","USERPROFILE"))
-    docs=profile/"Documents" if profile else None
-    if os.name=="nt":
-        import ctypes
-        buf=ctypes.create_unicode_buffer(32768)
-        if ctypes.windll.shell32.SHGetFolderPathW(None,5,None,0,buf)==0 and buf.value:
-            docs=Path(buf.value)
-    for version in versions:
-        if public:
-            yield public/"Documents"/"Visual Components"/version/"Models"/"Components"
-        if docs:
-            yield docs/"Visual Components"/version/"My Models"
-        if local:
-            try:
-                editions=safe_path(local/"Visual Components",directory=True)
-                for folder in editions.iterdir():
-                    if re.match(r"^Visual Components\b.*(?<![\d.])"+re.escape(version)+r"(?!\d)",folder.name,re.I):
-                        yield folder/"eCatalog"/"Cache"
-            except (ValueError,OSError):
-                continue
+def _asset_versions(root):
+    versions=tuple(v for v in ("5.1","5.2") if v in root.parts)
+    return versions if len(versions)==1 else ()
+
+
+def _asset_cache_home():
+    local=os.environ.get("LOCALAPPDATA")
+    return Path(local)/"CAD2VC" if local and Path(local).is_absolute() else None
+
+
+def _cache_path(home,version):
+    return home/("asset_index_cache_"+version.replace(".","_")+".json")
+
+
+def _known_asset_indexes(root,explicit):
+    if explicit:
+        yield explicit
+        return
+    yield root/"config"/"asset_index.json"
+    home=_asset_cache_home()
+    if home is not None:
+        for version in _asset_versions(root):
+            yield home/version/"asset_index.json"
+            yield _cache_path(home,version)
+        yield home/"asset_index_cache.json"
+        yield home/"asset_index.json"
+
+
+def _local_catalog_path(value,official_root):
+    if not isinstance(value,str) or not value or len(value)>4096 or any(ord(c)<32 for c in value):
+        raise ValueError
+    url=urlsplit(value)
+    if url.scheme.casefold()!="file" or url.netloc.casefold() not in ("","localhost") or url.query or url.fragment:
+        raise ValueError
+    raw=unquote(url.path,encoding="utf-8",errors="strict")
+    if os.name=="nt" and re.match(r"^/[a-zA-Z]:/",raw):
+        raw=raw[1:]
+    path=Path(raw)
+    # Reject sanitized-but-ambiguous forms before considering the archive:
+    # no server paths, relative paths, traversal or unrelated directory trees.
+    if (not path.is_absolute() or raw.startswith(("//",chr(92)*2)) or ".." in path.parts or
+            any(ord(c)<32 for c in raw) or not path.is_relative_to(official_root)):
+        raise ValueError
+    return str(path)
+
+
+def _xml_index(path,official_root,wanted,live):
+    if not live():
+        return {}
+    source=_local_file(path)
+    if not live():
+        return {}
+    raw=_bounded_read(source,16*1024*1024)
+    if not live():
+        return {}
+    if b"\0" in raw or b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
+        raise ValueError
+    # Match siblings inside one real VcmComponent, never juxtaposed/nested
+    # XML fields. Clear each finished row to avoid retaining a catalog DOM.
+    depth=0
+    count=0
+    found={}
+    for event,el in ElementTree.iterparse(BytesIO(raw),events=("start","end")):
+        tag=el.tag.rsplit("}",1)[-1]
+        if event=="start":
+            depth+=1
+            if depth==1 and tag!="Components":
+                raise ValueError
+            if depth>6:
+                raise ValueError
+            continue
+        if depth==2:
+            count+=1
+            if count>10000 or not live():
+                raise ValueError
+            if tag=="VcmComponent":
+                fields={}
+                for child in el:
+                    name=child.tag.rsplit("}",1)[-1]
+                    if name in ("VcId","File","ModelType","IsDeprecated"):
+                        if name in fields or len(child):
+                            fields={}
+                            break
+                        fields[name]=(child.text or "").strip()
+                key=_catalog_id(fields.get("VcId"))
+                if key in wanted and fields.get("ModelType","").casefold()=="component" and (
+                        fields.get("IsDeprecated","false").casefold()=="false"):
+                    try:
+                        item=_local_catalog_path(fields.get("File"),official_root)
+                    except (UnicodeError,ValueError):
+                        pass
+                    else:
+                        found[key]=None if key in found and found[key]!=item else item
+            el.clear()
+        depth-=1
+    return found
+
+
+def _official_catalogs(root,wanted,live):
+    public=os.environ.get("PUBLIC")
+    if not wanted or not public or not Path(public).is_absolute():
+        return {}
+    found={}
+    for version in _asset_versions(root) or ("5.1","5.2"):
+        if not live():
+            return {}
+        base=Path(public)/"Documents"/"Visual Components"/version
+        try:
+            rows=_xml_index(base/".eCat"/"catalog.xml",base,wanted,live)
+        except (OSError,ValueError,ElementTree.ParseError,RecursionError,OverflowError):
+            continue
+        for key,item in rows.items():
+            found[key]=None if key in found and found[key]!=item else item
+    return found if live() else {}
+
+
+def _save_owned_cache(path,version,additions,live=lambda:True):
+    # The only write is an exact plugin-managed cache file. Generic/user
+    # indexes are never written. Colliding non-managed files are preserved.
+    if not additions or not live():
+        return
+    home=safe_path(path.parent,directory=True)
+    if not live():
+        return
+    path=home/path.name
+    lock=path.with_suffix(".lock")
+    stamp="CAD2VC managed catalog cache"
+    with lock.open("xb"):
+        pass
+    try:
+        if not live():
+            return
+        kept={}
+        before=None
+        existing=path.exists()
+        if not live():
+            return
+        if not existing:
+            existing=path.is_symlink()
+            if not live():
+                return
+        if existing:
+            verified=_local_file(path)
+            if not live():
+                return
+            before=_bounded_read(verified,3*1024*1024)
+            if not live():
+                return
+            obj=json.loads(before,object_pairs_hook=_pairs,parse_constant=_nonfinite)
+            if not live():
+                return
+            if (type(obj) is not dict or type(obj.get("schema")) is not int or obj["schema"]!=3 or
+                    obj.get("managedBy")!=stamp or obj.get("version")!=version or
+                    not isinstance(obj.get("assets"),list) or len(obj["assets"])>1024):
+                return
+            kept={r["vcid"]:r["path"] for r in obj["assets"] if
+                  type(r) is dict and type(r.get("vcid")) is str and _ASSET_VCID.fullmatch(r["vcid"])
+                  and type(r.get("path")) is str and len(r["path"])<=2048}
+        for key,value in additions.items():
+            kept.pop(key,None)
+            kept[key]=str(value)
+        payload=dict(schema=3,managedBy=stamp,version=version,
+                     assets=[dict(vcid=k,path=p) for k,p in list(kept.items())[-1024:]])
+        raw=json.dumps(payload,ensure_ascii=True,separators=(",",":")).encode("utf-8")
+        if len(raw)>3*1024*1024 or not live():
+            return
+        with tempfile.TemporaryDirectory(dir=home,prefix="cad2vc-index-") as scratch:
+            if not live():
+                return
+            stage=Path(scratch)/"asset_index.json"
+            with stage.open("xb") as f:
+                if not live():
+                    return
+                f.write(raw)
+            if not live():
+                return
+            if before is None:
+                # Hardlink creation fails (without overwrite) if the name
+                # appeared after the check. Never begin publication late.
+                os.link(stage,path)
+            else:
+                verified=_local_file(path)
+                if not live():
+                    return
+                current=_bounded_read(verified,3*1024*1024)
+                if current==before and live():
+                    os.replace(stage,path)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _selected_asset(index,key,allow_extensionless):
+    try:
+        path=_local_file(index[key])
+        if path.suffix.lower() not in (".vcmx",".vcm") and not (allow_extensionless and not path.suffix):
+            raise ValueError
+        return path
+    except (KeyError,OSError,TypeError,ValueError):
+        raise HostUnsupported("exact local catalog asset is missing or unsafe") from None
 
 
 def discover_assets(roots):
-    """Read only local model metadata. No XML URLs, name guesses, links or downloads."""
+    """Legacy offline diagnostic helper; never called by the native index."""
     index={}
     pending=list(roots)
     remaining=50000
@@ -165,7 +364,8 @@ class VcHost:
             index[token]=p
         self._assets=index
         self._catalog_handles={}
-        self._discovered=self._worker=self._stage=self._index_token=None
+        self._worker=self._stage=self._index_request=self._asset_problems=None
+        self._asset_stats=dict(requested=0,opened=0,verified=0,duration_ms=0,timed_out=False)
 
     def world(self):
         if self._thread!=threading.get_ident():
@@ -277,39 +477,164 @@ class VcHost:
 
     @property
     def indexing(self):
-        return self._worker is not None and self._worker.is_alive()
+        request=self._index_request
+        if request is None:
+            return False
+        result,cancel,ends=request
+        if (not result[1] and time.monotonic()<ends and self._worker is not None
+                and self._worker.is_alive()):
+            return True
+        # Only consume the coherent snapshot the worker published before
+        # doing another file operation. One slow archive need not discard
+        # the exact local models already attested for this same plan.
+        cancel.set()
+        self._assets,self._asset_problems,opened=result[0]
+        self._asset_stats.update(opened=opened,verified=len(self._assets),
+                                 duration_ms=max(0,round((time.monotonic()-self._index_started)*1000)),
+                                 timed_out=not result[1] and time.monotonic()>=ends)
+        self._index_request=None
+        return False
 
-    def index_local(self,root,explicit,workspace):
-        # File-only I/O runs alongside decoding. No VC object crosses threads.
+    @property
+    def asset_stats(self):
+        if self.indexing:
+            return {**self._asset_stats,"opened":self._index_request[0][0][2],
+                    "verified":len(self._index_request[0][0][0]),
+                    "duration_ms":max(0,round((time.monotonic()-self._index_started)*1000))}
+        return self._asset_stats.copy()
+
+    def cancel_index(self):
+        # The file worker never mutates host/VC state. Drop its private
+        # mailbox and signal abandonment; never join on the UI thread.
+        request,self._index_request=self._index_request,None
+        if request is not None:
+            request[1].set()
+        if self._asset_problems is not None:
+            self._assets={}
+            self._asset_problems={}
+        self._asset_stats=dict(requested=0,opened=0,verified=0,duration_ms=0,timed_out=False)
+
+    def index_local(self,root,explicit,workspace,demanded_ids=()):
+        """Resolve only scheduled IDs. No enumeration, metadata guesses or native I/O."""
+        if threading.get_ident()!=self._thread:
+            raise PlacementError("catalog index must be scheduled on the owning UI thread")
+        self.cancel_index()
         self._stage=workspace
-        versions=tuple(v for v in ("5.1","5.2") if v in root.parts) or ("5.1","5.2")
-        token=object()
-        self._index_token=token
         self._assets={}
+        self._asset_problems={}
+        # Consume at most the first bounded distinct requests, preserving
+        # blueprint batch order. IDs past the bound become unmatched.
+        wanted=set()
+        for raw in demanded_ids:
+            if isinstance(raw,str):
+                key=_catalog_id(raw)
+                if _ASSET_VCID.fullmatch(key):
+                    wanted.add(key)
+                    if len(wanted)>=_MAX_DEMAND:
+                        break
+        self._asset_stats["requested"]=len(wanted)
+        if not wanted or (self._worker is not None and self._worker.is_alive()):
+            return False
+        root=Path(root)
+        # If safe-path, JSON, ZIP, or device filesystem stalls, the UI still
+        # leaves this stage when the deadline arrives. No additional worker
+        # is created while the first is still alive.
+        self._index_started=time.monotonic()
+        ends=self._index_started+_INDEX_SECONDS
+        cancel=threading.Event()
+        result=[({},{},0),False]
+        self._index_request=(result,cancel,ends)
+
+        def live():
+            return time.monotonic()<ends and not cancel.is_set()
+
         def work():
-            try:
-                config=read_asset_index(explicit or root/"config"/"asset_index.json")
-            except (OSError,ValueError,RecursionError,OverflowError):
-                if explicit:
-                    return  # never substitute another index for an invalid explicit one
-                config={}
-            if not explicit:
-                if self._discovered is None:
-                    try:
-                        discovered=discover_assets(_asset_roots(versions))
-                    except (OSError,ValueError,AttributeError):
-                        discovered={}
-                    if token is self._index_token:
-                        self._discovered=discovered
-                if self._discovered:
-                    config={**self._discovered,**config}
-            if token is self._index_token:
-                self._assets=config
-        self._worker=threading.Thread(target=work,name="CAD2VC local catalog",daemon=True)
-        self._worker.start()
+            approved={}
+            problems={}
+            seen=set()
+            opened=0
+            def verify(index):
+                nonlocal opened
+                for key,choice in sorted(index.items()):
+                    if not live():
+                        return False
+                    seen.add(key)
+                    if choice is None:
+                        problems[key]="AMBIGUOUS_ASSET"
+                    else:
+                        try:
+                            path=_selected_asset(index,key,bool(workspace))
+                            if not live():
+                                return False
+                            opened+=1
+                            result[0]=(approved.copy(),problems.copy(),opened)
+                            with path.open("rb") as stream:
+                                if not live():
+                                    return False
+                                VcHost._validate_model(stream,key,path.suffix.lower() or ".vcmx")
+                                if not live():
+                                    return False
+                        except (HostUnsupported,OSError,ValueError):
+                            if not live():
+                                return False
+                            problems[key]="UNVERIFIED_ASSET"
+                        else:
+                            if not live():
+                                return False
+                            approved[key]=path
+                            problems[key]=None
+                    if not live():
+                        return False
+                    result[0]=(approved.copy(),problems.copy(),opened)
+                return live()
+            for source in _known_asset_indexes(root,explicit):
+                if not live():
+                    return
+                if len(seen)==len(wanted):
+                    break
+                try:
+                    found=read_asset_index(source,wanted-seen,live)
+                except (OSError,ValueError,TypeError,RecursionError,OverflowError):
+                    if not live():
+                        return
+                    continue
+                if not live() or not verify(found):
+                    return
+            official={}
+            if not explicit and live() and len(seen)<len(wanted):
+                candidates=_official_catalogs(root,wanted-seen,live)
+                if not live() or not verify(candidates):
+                    return
+                official={k:p for k,p in approved.items() if k in candidates}
+            if not live():
+                return
+            # Cache I/O shares the request lifetime, but the UI deadline
+            # cannot be extended by a blocked cache read or write. An exact
+            # snapshot published earlier can still be used at the deadline.
+            versions=_asset_versions(root)
+            home=_asset_cache_home()
+            if official and home is not None and len(versions)==1 and live():
+                try:
+                    _save_owned_cache(_cache_path(home,versions[0]),versions[0],official,live)
+                except (OSError,ValueError,TypeError,RecursionError,OverflowError):
+                    pass
+            if live():
+                result[1]=True
+
+        self._worker=threading.Thread(target=work,name="CAD2VC requested catalog",daemon=True)
+        try:
+            self._worker.start()
+        except RuntimeError:
+            self.cancel_index()
+            return False
+        return True
 
     def catalog_problem(self,vcid):
         key=_catalog_id(vcid)
+        if self._asset_problems is not None:
+            self.indexing  # collect nonblocking; preflight is file-worker only
+            return self._asset_problems.get(key,"MISSING_ASSET")
+        # Compatibility for an adapter created with a preconfigured allowlist.
         if key not in self._assets:
             return "MISSING_ASSET"
         if self._assets[key] is None:
@@ -323,13 +648,7 @@ class VcHost:
         return None
 
     def _asset(self,key):
-        try:
-            path=_local_file(self._assets[key])
-            if path.suffix.lower() not in (".vcmx",".vcm") and not (self._stage and not path.suffix):
-                raise ValueError
-            return path
-        except (KeyError,OSError,TypeError,ValueError):
-            raise HostUnsupported("exact local catalog asset is missing or unsafe") from None
+        return _selected_asset(self._assets,key,bool(self._stage))
 
     @staticmethod
     def _validate_model(stream,key,suffix):

@@ -9,6 +9,8 @@ internal sealed class Result(Plan plan)
     public readonly List<Fence> Fences=[];
     public readonly List<Opening> Openings=[];
     public readonly List<EquipmentPlacement> Equipment=[];
+    public readonly HashSet<string> PreviewPlanClear=[];
+    public readonly HashSet<string> StructuralPlanClear=[];
     public readonly List<Issue> Issues=[];
     public const string Preview="ASSUMED_PREVIEW", Red="RED_UNRESOLVED";
     public sealed record Group(string Id,string Kind,string Label,int MemberCount,string[] Evidence,V Focus,
@@ -78,8 +80,8 @@ internal sealed partial class Spatial(Plan plan)
 
     void Columns()
     {
-        var candidates=plan.Sections.Where(s=>s.Width is >=200 and <=1500 && s.Depth is >=200 and <=1500)
-            .OrderBy(s=>s.Center.X).ThenBy(s=>s.Center.Y).ToArray();
+        var candidates=ColumnEnvelopes(plan.Sections.Where(s=>s.Width is >=200 and <=1500 && s.Depth is >=200 and <=1500)
+            .OrderBy(s=>s.Center.X).ThenBy(s=>s.Center.Y).ToArray());
         var ix=new Index<Section>(candidates,s=>new(s.Center,s.Center));
         var grid=new List<Section>();
         var rejected=new HashSet<Section>();

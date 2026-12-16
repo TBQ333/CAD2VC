@@ -1,5 +1,6 @@
 """Thread-affine coordinator for background recognition and GUI-thread commit."""
 import threading
+import time
 
 from .blueprint import Blueprint, ContractError, require
 from .engine_runner import EngineJob
@@ -22,6 +23,48 @@ class Session:
         self._cancel_requested = False
         self._close_requested = False
         self._in_tick = False
+        self._read_at = self._index_at = 0
+        self.engine_ms = self.index_ms = self.index_demand = 0
+        self._index_started = False
+        self._index_args = ()
+        self._preview_after_read = False
+        self._auto_after_read = False
+
+    @property
+    def status_stage(self):
+        if self.state == "PLACING":
+            return self.placement.stage
+        return "核验本机设备索引" if self._index_started else "读取 CAD"
+
+    def _cancel_index(self):
+        self._index_started = False
+        cancel = getattr(getattr(self.placement, "host", None), "cancel_index", None)
+        if callable(cancel):
+            cancel()
+
+    def _wait_index(self, bp):
+        if not self._auto_after_read:
+            return False
+        host = self.placement.host
+        start = getattr(host, "index_local", None)
+        if not callable(start):
+            return False
+        if not self._index_started:
+            needed = bp.catalog_demand()
+            if not needed:
+                return False
+            self.index_demand = len(needed)
+            self._index_at = time.monotonic()
+            self._index_started = True
+            start(*self._index_args, demanded_ids=needed)
+        # The adapter polls its bounded, file-only worker and expires stale
+        # generations. Never enumerate ZIPs or join a worker on this thread.
+        self.index_ms = round((time.monotonic()-self._index_at)*1000)
+        if getattr(host, "indexing", False):
+            self._hud(self.status_stage, 0, 0)
+            return True
+        self._index_started = False
+        return False
 
     def _thread(self):
         require(threading.get_ident() == self._owner, "SESSION_THREAD")
@@ -43,6 +86,7 @@ class Session:
         self._ready()
         bp = Blueprint.load(path, expected_sha)
         self._accept_source_change(bp)
+        self._cancel_index()
         self.blueprint = bp
         self.state, self.error = "READY", None
         return bp
@@ -51,13 +95,21 @@ class Session:
         self._ready()
         require(isinstance(bp, Blueprint), "BLUEPRINT_REQUIRED")
         self._accept_source_change(bp)
+        self._cancel_index()
         self.blueprint = bp
         self.state, self.error = "READY", None
         return bp
 
-    def start(self, input_path, workspace, package_dir, topview_db=None, *, auto=False, **engine_options):
+    def start(self, input_path, workspace, package_dir, topview_db=None, *,
+              auto=False, preview=False, asset_index="", **engine_options):
         self._ready()
+        require(not (auto and preview), "CONFLICTING_PLACEMENT_MODE")
         self._accept_source_change()
+        self._cancel_index()
+        self.engine_ms = self.index_ms = self.index_demand = 0
+        self._read_at = time.monotonic()
+        self._index_args = (package_dir, asset_index, workspace)
+        self._preview_after_read = bool(preview)
         job = EngineJob(input_path, workspace, package_dir, topview_db, **engine_options)
         self.blueprint = None
         self._auto_after_read = bool(auto)
@@ -103,15 +155,36 @@ class Session:
             except Exception:
                 pass
 
-    def _batch(self, group_ids=None, confirm=False):
+    def preview_summary(self):
+        self._thread()
+        text = "结构预览：墙柱默认高 3000 mm、围栏 2000 mm，地面 0；不含设备，可清场"
+        if self._placed_groups:
+            return text + "；已有托管组，请先清场再分析或布置"
+        if self.blueprint is None:
+            return text
+        try:
+            counts, held = self.blueprint.preview_counts()
+        except ContractError:
+            return text + "；蓝图未通过安全门禁"
+        return text + "；待放墙 {}、柱 {}、围栏 {}，暂留 {} 件".format(
+            counts["walls"], counts["columns"], counts["fences"], held)
+
+    def place_safe_preview(self):
+        """Only the explicit structure-preview command authorizes default heights."""
+        return self._batch(preview=True)
+
+    def _batch(self, group_ids=None, confirm=False, preview=False):
         self._ready()
         require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
-        rows = self.blueprint.batch(group_ids, confirm=confirm)
+        if preview:
+            self._accept_source_change()
+        rows = (self.blueprint.preview_batch() if preview
+                else self.blueprint.batch(group_ids, confirm=confirm))
         self.skipped_assets = {}
         # This runs before begin() and any mutation, on already-authorized
         # geometry. Never catch/retry native failures after the barrier.
         check = getattr(self.placement.host,"catalog_problem",None)
-        if callable(check) and not confirm:
+        if callable(check) and not confirm and not preview:
             reasons = {}
             for row in rows:
                 if row["role"] != "equipment":
@@ -129,7 +202,8 @@ class Session:
         self._cancel_requested = False
         self._batch_groups = {row["groupId"] for row in rows}
         require(not self._batch_groups.intersection(self._placed_groups), "GROUP_ALREADY_PLACED")
-        require(all(row.get("peerGroupId", row["groupId"]) in self._batch_groups.union(self._placed_groups)
+        present = self._batch_groups | self._placed_groups
+        require(all(row.get("peerGroupId", row["groupId"]) in present
                     for row in rows), "OPENING_PEER_NOT_PLACED")
         self.placement.begin(rows)
         self.state, self.error = "PLACING", None
@@ -146,7 +220,7 @@ class Session:
             self.state, self.error = "FAILED", message
             self._stop_ui()
             raise ContractError(message) from None
-        self._hud("装配", 0, len(rows))
+        self._hud(self.status_stage, *self.placement.stage_progress)
         return len(rows)
 
     def place_verified(self):
@@ -182,9 +256,11 @@ class Session:
                 if bp is None:
                     self._hud("正在取消" if self.state=="CANCELLING" else "读取 CAD", 0, 0)
                     return False
-                if (self.state == "READING" and self._auto_after_read and
-                        getattr(getattr(self.placement, "host", None), "indexing", False)):
-                    self._hud("核验本机设备索引", 0, 0)
+                if self.state == "READING":
+                    require(bp.engine_version == "0.3.1", "ENGINE_RECEIPT_VERSION")
+                if not self._index_started:
+                    self.engine_ms = round((time.monotonic()-self._read_at)*1000)
+                if self.state == "READING" and self._wait_index(bp):
                     return False
                 self._job = None
                 current = self.state == "READING" and not self._close_requested and not self._cancel_requested
@@ -192,6 +268,9 @@ class Session:
                 self._stop_ui()
                 if current and not self._close_requested:
                     self.blueprint = bp
+                    if self._preview_after_read:
+                        self.place_safe_preview()
+                        return False
                     if self._auto_after_read:
                         self.place_verified()
                         return False
@@ -200,6 +279,7 @@ class Session:
                 if self._job is not None:
                     self._job.cancel()
                 self._job = None
+                self._cancel_index()
                 self.error = str(exc) if isinstance(exc,ContractError) else "ENGINE_POLL_FAILED"
                 self.state = "CANCELLED" if self._cancel_requested else "FAILED"
                 self._stop_ui()
@@ -207,15 +287,16 @@ class Session:
         if self.state != "PLACING":
             return True
         try:
-            done = self.placement.step(max_items=1)
+            done = self.placement.step(max_items=8, budget_ms=8,
+                                       should_stop=lambda: self._cancel_requested or self._close_requested)
             if self._close_requested or self._cancel_requested:
                 if done:
                     # The last native mutation may synchronously close the
                     # panel after the commit began. Undo only this new batch.
                     self._undo_late_commit()
                 return True
-            at,size = self.placement.progress
-            self._hud("装配", at, size)
+            at,size = self.placement.stage_progress
+            self._hud(self.status_stage, at, size)
             if done:
                 self._placed_groups.update(self._batch_groups)
                 self._batch_groups.clear()
@@ -271,9 +352,27 @@ class Session:
             self._batch_groups.clear()
             self._stop_ui()
 
+    def fail_tick(self):
+        """Fault barrier for errors escaping the command-panel timer callback."""
+        self._thread()
+        self._stop_ui()
+        self._cancel_index()
+        if self._job is not None:
+            self._job.cancel()
+            self._job = None
+        if self.state == "PLACING" or getattr(self.placement, "busy", False):
+            try:
+                self._rollback()
+            except ContractError:
+                return
+        if self.state != "FAILED":
+            self.state, self.error = "FAILED", "TIMER_CALLBACK_FAILED"
+
     def cancel(self):
         self._thread()
         self._cancel_requested = True
+        self._cancel_index()
+        self._preview_after_read = False
         self._auto_after_read = False
         if self.state in ("READING", "CANCELLING") and self._job is not None:
             self._job.cancel()
@@ -305,7 +404,13 @@ class Session:
         self._thread()
         require(not self._in_tick, "SESSION_BUSY")
         self._reap_cancelled()
+        was_closed = self._close_requested
         self._close_requested = False
+        if was_closed and self.state == "CANCELLING" and self._job is not None:
+            try:
+                self._start_timer()
+            except Exception:
+                self.fail_tick()
         if self.state != "CANCELLING":
             self._cancel_requested = False
 
@@ -313,11 +418,14 @@ class Session:
         self._ready()
         count = self.placement.clear()
         self._placed_groups.clear()
+        self.skipped_assets = {}
+        self.state, self.error = ("READY" if self.blueprint is not None else "IDLE"), None
         return count
 
     def undo_group(self, group_id):
         self._ready()
         require(self.blueprint is not None and group_id in self.blueprint.groups, "UNKNOWN_GROUP")
+        self.blueprint.authorize_undo_group(group_id, self.placement.managed_owner_ids())
         count = self.placement.undo_group(group_id)
         self._placed_groups.discard(group_id)
         return count

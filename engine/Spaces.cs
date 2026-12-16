@@ -117,9 +117,15 @@ internal sealed partial class Spatial
                     return false;
                 });
                 bool marked=labels.Any(s=>s.Safety);
+                // A precision-cut, repeated structural perimeter is usable as
+                // a reviewable preview, never as a self-authorizing fence.
+                bool modules=ModularBoundary(actual,face);
+                bool veto=words.Query(face.Bounds.Grow(150)).Where(l=>l.Mark||l.Transport)
+                    .Any(l=>face.Inside(l.At)||actual.Any(e=>e.Dist(l.At)<150));
                 bool swinging=face.Ring.Any(e=>e.Id[0]=='~'&&Hinge(e.A,e.B,60)!=null);
-                if(device>=0 && (rhythm || marked || swinging ||
-                    postIx.Query(face.Bounds.Grow(120)).Where(p=>actual.Any(s=>s.Dist(p.Center)<=p.Width*.65+5)).Select(p=>p.Center).Distinct().Take(3).Count()==3))
+                bool anchored=postIx.Query(face.Bounds.Grow(120)).Where(p=>actual.Any(s=>s.Dist(p.Center)<=p.Width*.65+5))
+                    .Select(p=>p.Center).Distinct().Take(3).Count()==3;
+                if(device>=0&&!veto&&(rhythm||marked||swinging||anchored||modules))
                 {
                     string id=r.GroupId;
                     HashSet<V> occupied=[];
@@ -135,7 +141,8 @@ internal sealed partial class Spatial
                     if(count==0) continue;
                     r.Groups.Add(new(id,"fence_ring","设备区外缘屏障",count,
                         ["outside_dense_leaf_or_cluster","supported_boundary",..(marked?new[]{"safety_anchor"}:[]),
-                         ..(swinging?new[]{"swing_gap"}:[]),..(rhythm?new[]{"post_support"}:[])],actual[0].Mid));
+                         ..(swinging?new[]{"swing_gap"}:[]),..(rhythm||anchored?new[]{"post_support"}:[]),
+                         ..(modules?new[]{"modular_perimeter"}:[])],actual[0].Mid));
                     foreach(var g in face.Ring.Where(e=>e.Id[0]=='~'))
                     {
                         var h=r.Fences.FirstOrDefault(f=>f.GroupId==id && f.Edge.Dist(g.A)<.1);
@@ -162,6 +169,7 @@ internal sealed partial class Spatial
                 else
                 {
                     foreach(var s in actual) markings.Add(s.Id);
+                    plan.Info(veto?"FENCE_TRANSPORT_OR_MARK":device<0?"FENCE_HULL_OR_CLEARANCE":"FENCE_NO_WITNESS");
                     r.Local("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid,"fence_ring");
                 }
                 continue;

@@ -23,9 +23,9 @@ internal sealed partial class Spatial
             if(w.SourceKind is not ("medial_axis_double" or "wide_polyline" or "hatch_solid")||
                 Block(w.Edge.Box.Grow(w.Edge.Width/2))) bad.Add(w.GroupId);
         foreach(var c in r.Columns)
-            if(Block(Box.Of(c.Shape.Center,c.Shape.Center).Grow(Math.Max(c.Shape.Width,c.Shape.Depth)/2))) bad.Add(c.GroupId);
+            if(Block(ColumnMaterialBounds(c.Shape))) bad.Add(c.GroupId);
         foreach(var f in r.Fences)
-            if(Block(f.Edge.Box)) bad.Add(f.GroupId);
+            if(obstacles.Query(f.Edge.Box.Grow(150)).Any(s=>!plan.OwnPost(s,f.Edge))) bad.Add(f.GroupId);
         supported.ExceptWith(bad);
         const string verified="VERIFIED";
         var hosts=new HashSet<string>();
@@ -44,6 +44,16 @@ internal sealed partial class Spatial
                 &&o.Sources.Distinct().Count()>=2)
                 r.Openings[i]=o with {Status=verified};
         }
+    }
+
+    static Box ColumnMaterialBounds(Section s)
+    {
+        // Broad phase must enclose corners of a rotated profile. A largest-
+        // half-dimension radius does not enclose a 45-degree box.
+        if(s.Shape=="circle") return Box.Of(s.Center,s.Center).Grow(s.Width/2+Assembly3dGeometry.Tol);
+        var box=Box.Around(Assembly3dGeometry.BoxPoly(s.Center,V.Polar(s.Yaw*Math.PI/180),s.Width,s.Depth));
+        if(s.Outline is {} outline) foreach(var p in outline) box=box.Add(p);
+        return box.Grow(Assembly3dGeometry.Tol);
     }
 
     HashSet<string> ConflictingPhysicalWalls()
