@@ -78,6 +78,11 @@ internal static class EquipmentRecognition
             good.RemoveAll(pair=>
             {
                 var (o,m)=pair;
+                if(r.BlocksShutterAccess(Assembly3dGeometry.BoxPoly(o.Center,V.Polar(o.Angle*Math.PI/180),o.Size.X,o.Size.Y)))
+                {
+                    unsure.TryAdd("SHUTTER_APPROACH",o.Center);
+                    return true;
+                }
                 if(!Obstructed(o,m,obstructions)) return false;
                 unsure.TryAdd("UNRESOLVED_OBSTRUCTION",o.Center);
                 return true;

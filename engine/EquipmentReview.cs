@@ -93,7 +93,8 @@ internal sealed partial class Assembly3d
                     if(o.Profile.Length!=sample.Profile.Length||o.Size.Distance(sample.Size)>.01)continue;
                     var shape=Assembly3dGeometry.BoxPoly(o.Center,V.Polar(o.Angle*Math.PI/180),o.Size.X,o.Size.Y);
                     var block=Shape("","equipment",Result.Preview,0,dimension,shape);
-                    if(Clear(block))proposals.Add((o,family,block));
+                    if(r.BlocksShutterAccess(shape))r.Source.Info("EQUIPMENT_SHUTTER_APPROACH");
+                    else if(Clear(block))proposals.Add((o,family,block));
                     else r.Source.Info("EQUIPMENT_BLOCKED_BY_PLAN");
                 }
             }

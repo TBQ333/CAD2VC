@@ -1,5 +1,29 @@
 namespace Cad2Vc;
 
+internal sealed partial class Result
+{
+    Index<V[]>? shutterAccess;
+
+    // A solid equipment envelope at the lip of a loading opening can
+    // seal it even without intersecting the threshold itself. Keep half
+    // a measured clear span free at each face. This is a local filter
+    // on equipment suggestions, not a new wall, door or safety distance.
+    internal void ReserveShutterAccess(IEnumerable<Seg> shutters)
+    {
+        var zones=shutters.Select(s=>Assembly3dGeometry.Rect(s.A,s.B,s.Width+s.Length)).ToArray();
+        shutterAccess=zones.Length==0?null:new(zones,p=>Box.Around(p));
+    }
+
+    internal bool BlocksShutterAccess(V[] footprint)
+    {
+        if(shutterAccess==null)return false;
+        int checkedZones=0;
+        foreach(var zone in shutterAccess.Query(Box.Around(footprint)))
+            if(++checkedZones>512||Assembly3dGeometry.Intersects(footprint,zone))return true;
+        return false;
+    }
+}
+
 internal sealed partial class Spatial
 {
     // A withheld opening can still be strong negative evidence against
@@ -38,6 +62,7 @@ internal sealed partial class Spatial
             passages.Add(new(q,mode,[opening.StartJamb.Id,opening.EndJamb.Id]));
         }
         FindShutterSymbols();
+        r.ReserveShutterAccess(passages.Where(p=>p.Shutter).Select(p=>p.Span));
         ReserveRadialPassages();
         ReserveRepeatedGaps();
         passageSite=new(passages,p=>p.Span.Box.Grow(p.Span.Width*.5));

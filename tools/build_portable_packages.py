@@ -288,7 +288,7 @@ def expected_counts(engine_sha,profile="006"):
         if profile in ("009","010"):
             gate["cad009SelftestCount"]=679
         if profile=="010":
-            gate["cad010SelftestCount"]=300
+            gate["cad010SelftestCount"]=360
         return gate
     must(profile=="006","invalid release profile")
     return {"engineSelftestCount":63,"topologySelftestCount":0} if engine_sha==W5_ENGINE else {

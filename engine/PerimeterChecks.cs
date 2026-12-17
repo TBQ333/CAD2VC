@@ -111,6 +111,25 @@ internal sealed partial class Spatial
                 analyzer.MeasureSwingSymbols();
                 Check(analyzer.measuredSwings.Count==(separate?0:1),"coincident leaf instances");
             }
+            {
+                var p=new Plan{Review=true,InsUnits=4};
+                var result=new Result(p);
+                var shutter=new Seg(P(-1200,0),P(1200,0),"opening",160);
+                result.ReserveShutterAccess([shutter]);
+                V[] Footprint(double x,double y)=>Assembly3dGeometry.BoxPoly(P(x,y),u,1200,600);
+                Check(result.BlocksShutterAccess(Footprint(0,380)),"shutter face");
+                Check(result.BlocksShutterAccess(Footprint(-1650,-830)),"other side partial overlap");
+                Check(!result.BlocksShutterAccess(Footprint(1800,500)),"beside reveal");
+                Check(!result.BlocksShutterAccess(Footprint(0,-1580)),"beyond approach");
+                var profile=Enumerable.Range(0,25).Select(i=>new Seg(new(-600+i*50,-300),
+                    new(-600+i*50,300),"profile")).ToArray();
+                var unit=new EquipmentOccurrence("at-gate",1,"",P(0,380),new(1200,600),
+                    angle*180/Math.PI,mirror<0,profile,true);
+                p.DeviceOccurrences.AddRange([unit,unit with {Path="beside",Center=P(2550,380)}]);
+                new Assembly3d(result).Run();
+                Check(result.Equipment is [{SourceId:"beside"}]&&result.ReviewFamilies is [{Observed:2,Eligible:1}],
+                    "keep unrelated stations of the same family");
+            }
             foreach(bool broken in new[]{true,false})
             {
                 var p=new Plan{InsUnits=4};

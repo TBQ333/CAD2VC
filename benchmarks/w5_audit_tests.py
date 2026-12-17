@@ -197,10 +197,10 @@ class ReleaseGate(unittest.TestCase):
         from w5_eval import checked_counts
         data=b"PASS topology=21\nPASS total=68\nPASS cad007=20\nPASS cad008=52\nPASS cad009=679\n"
         previous=data
-        data+=b"PASS cad010=300\n"
+        data+=b"PASS cad010=360\n"
         digest="f"*64
-        self.assertEqual(checked_counts(digest,data,"010")["cad010SelftestCount"],300)
-        for bad in [previous,data.replace(b"679",b"678"),data.replace(b"300",b"299"),data+b"PASS cad010=300\n"]:
+        self.assertEqual(checked_counts(digest,data,"010")["cad010SelftestCount"],360)
+        for bad in [previous,data.replace(b"679",b"678"),data.replace(b"360",b"359"),data+b"PASS cad010=360\n"]:
             with self.assertRaises(ValueError):
                 checked_counts(digest,bad,"010")
         with self.assertRaises(ValueError):
