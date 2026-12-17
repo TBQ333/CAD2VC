@@ -246,7 +246,7 @@ internal static class Checks
         int ownership=OwnershipChecks.Run();
         Console.WriteLine($"PASS ownership={ownership}");
         int cad009=ownership+SwingChecks.Run()+NetworkChecks.Run()+Assembly3d.CheckDimensions()
-                       +DividerChecks.Run()+ReviewChecks.Run();
+                       +DividerChecks.Run()+ReviewChecks.Run()+Assembly3d.CheckColumnCuts();
         Console.WriteLine($"PASS cad009={cad009}");
         Console.WriteLine($"PASS total={count}");
         return 0;

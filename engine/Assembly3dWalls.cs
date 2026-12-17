@@ -10,6 +10,11 @@ internal sealed partial class Assembly3d
         var embedded=r.Columns.Where(c=>c.Embedded).Select(c=>c.Id).ToHashSet();
         var periodic=r.Groups.Where(Periodic).Select(g=>g.Id).ToHashSet(StringComparer.Ordinal);
         var knownColumns=r.Columns.Where(c=>periodic.Contains(c.GroupId)).Select(c=>c.Id).ToHashSet(StringComparer.Ordinal);
+        var abutments=r.Groups.Where(g=>g.Kind=="column_grid"&&g.Evidence.Contains("frame_symbol")&&
+            g.Evidence.Contains("measured_abutment")).Select(g=>g.Id).ToHashSet(StringComparer.Ordinal);
+        var rectangularGrid=r.Columns.Where(c=>c.Embedded&&c.Shape.Shape=="rect"&&
+            (knownColumns.Contains(c.Id)||abutments.Contains(c.GroupId)))
+            .Select(c=>c.Id).ToHashSet(StringComparer.Ordinal);
         var columns=new Index<Body>(bodies.Where(b=>embedded.Contains(b.OwnerId)),b=>b.Bounds);
         var input=r.Walls.ToArray();
         var originalIndex=new Index<int>(Enumerable.Range(0,input.Length),i=>input[i].Edge.Box);
@@ -58,7 +63,7 @@ internal sealed partial class Assembly3d
         {
             var w=wall[i];
             List<Body> parts=[Shape(w.Id,"wall_body",w.Status,Floor,WallTop,outlines[i])];
-            bool documentedColumnSubsumes=false;
+            bool documentedColumnSubsumes=false,edgeRemnant=false;
             foreach(var c in columns.Query(bounds[i]))
             {
                 if(w.Status=="VERIFIED"&&c.Status!="VERIFIED")
@@ -67,9 +72,21 @@ internal sealed partial class Assembly3d
                     continue;
                 }
                 if(parts.Count==0)break;
+                var prior=parts;
                 parts=Cut(parts,c);
-                if(parts.Count==0&&knownColumns.Contains(c.OwnerId)&&ContainsWholeColumnMaterial(c,outlines[i]))
+                if(partial)return;
+                bool rectangle=rectangularGrid.Contains(c.OwnerId);
+                if(!knownColumns.Contains(c.OwnerId)&&!rectangle)continue;
+                if(parts.Count==0&&ContainsWholeColumnMaterial(c,outlines[i]))
                 {documentedColumnSubsumes=true;break;}
+                if(!rectangle||parts.Count==0)continue;
+                var unchanged=prior.ToHashSet(ReferenceEqualityComparer.Instance);
+                int removed=parts.RemoveAll(p=>!unchanged.Contains(p)&&ColumnSkin(c,p,w.Edge));
+                if(removed>0)
+                {
+                    r.Source.Info("COLUMN_EDGE_SKIN",removed);
+                    if(parts.Count==0){edgeRemnant=true;break;}
+                }
             }
             foreach(int j in idx.Query(bounds[i]).Where(j=>j<i).OrderBy(j=>j))
             {
@@ -81,14 +98,13 @@ internal sealed partial class Assembly3d
             volumes[i]=parts;
             if(parts.Count==0)
             {
-                if(documentedColumnSubsumes&&r.Groups.Any(g=>g.Id==w.GroupId)&&r.Groups.Count<8192)
+                if((documentedColumnSubsumes||edgeRemnant)&&r.Groups.Any(g=>g.Id==w.GroupId)&&r.Groups.Count<8192)
                 {
-                    // The measured short wall has no remaining material.
+                    // No resolvable independent wall body survives the trim.
                     // Retain its 2D source reference and block its aperture,
                     // but do not reinsert a coincident 3D preview solid.
-                    MarkSubsumedWall(order[i],w);
-                    if(!issues.Contains("WALL_SUBSUMED_BY_MEASURED_COLUMN"))
-                        issues.Add("WALL_SUBSUMED_BY_MEASURED_COLUMN");
+                    string reason=MarkSubsumedWall(order[i],w,edgeRemnant);
+                    if(!issues.Contains(reason))issues.Add(reason);
                     continue;
                 }
                 // Keep the measured envelope as review evidence, never as an
@@ -125,7 +141,11 @@ internal sealed partial class Assembly3d
                 result.Add(Shape(part.OwnerId,part.Role,part.Status,z0,z1,p));
             if(part.ZMin<floor) Add(part.Polygon!,part.ZMin,floor);
             if(part.ZMax>roof) Add(part.Polygon!,roof,part.ZMax);
-            foreach(var shape in Assembly3dGeometry.Except(part.Polygon!,cp)) Add(shape,floor,roof);
+            foreach(var shape in Assembly3dGeometry.Except(part.Polygon!,cp))
+            {
+                if(ResolvedCut(shape))Add(shape,floor,roof);
+                else r.Source.Info("SUB_TOLERANCE_CUT");
+            }
         }
         return result;
     }

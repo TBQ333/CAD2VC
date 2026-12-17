@@ -102,31 +102,33 @@ internal sealed partial class Assembly3d
         {
             V a=p[i],edge=p[(i+1)%p.Length]-a;
             if(edge.Length<1e-8)continue;
-            if(wall.Any(v=>edge.Cross(v-a)<-edge.Length*1e-7))return false;
+            if(wall.Any(v=>edge.Cross(v-a)<-edge.Length*Assembly3dGeometry.Tol))return false;
         }
         return true;
     }
 
-    void MarkSubsumedWall(int wallIndex,Result.Wall wall)
+    string MarkSubsumedWall(int wallIndex,Result.Wall wall,bool remnant)
     {
+        string reason=remnant?"WALL_COLUMN_EDGE_REMNANT":"WALL_SUBSUMED_BY_MEASURED_COLUMN";
+        string label=remnant?"柱面边缘仅剩薄片，复核原墙线":"被实测柱体完全占据的墙段";
         int i=r.Groups.FindIndex(g=>g.Id==wall.GroupId);
         string groupId=wall.GroupId;
         if(i>=0)
         {
             var group=r.Groups[i];
-            var evidence=group.Evidence.Append("physically_subsumed_by_measured_column").ToArray();
+            var evidence=group.Evidence.Append(remnant?"column_edge_remnant":"physically_subsumed_by_measured_column").ToArray();
             if(group.MemberCount==1)
-                r.Groups[i]=group with {Status=Result.Red,Evidence=evidence,Label="被实测柱体完全占据的墙段"};
+                r.Groups[i]=group with {Status=Result.Red,Evidence=evidence,Label=label};
             else
             {
                 groupId=r.GroupId;
                 r.Groups[i]=group with {MemberCount=group.MemberCount-1};
                 r.Groups.Add(group with {Id=groupId,Status=Result.Red,MemberCount=1,Focus=wall.Edge.Mid,
-                    Evidence=evidence,Label="被实测柱体完全占据的墙段"});
+                    Evidence=evidence,Label=label});
             }
         }
         r.Walls[wallIndex]=wall with {GroupId=groupId,Status=Result.Red};
-        r.Warn("AMBIGUOUS_GEOMETRY",wall.Edge.Mid,groupId,detail:"WALL_SUBSUMED_BY_MEASURED_COLUMN");
+        r.Warn("AMBIGUOUS_GEOMETRY",wall.Edge.Mid,groupId,detail:reason);
         for(int j=r.Openings.Count-1;j>=0;j--)
         {
             var opening=r.Openings[j];
@@ -134,5 +136,6 @@ internal sealed partial class Assembly3d
             r.Warn("AMBIGUOUS_GEOMETRY",opening.Center,groupId,detail:"APERTURE_HOST_SUBSUMED_BY_COLUMN");
             r.Openings.RemoveAt(j);
         }
+        return reason;
     }
 }
