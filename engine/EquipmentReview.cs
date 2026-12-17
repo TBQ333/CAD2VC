@@ -53,6 +53,7 @@ internal sealed partial class Assembly3d
         int visited=0;
         bool Clear(Body p)
         {
+            if(OccupiesDoorMotion(p))return false;
             foreach(var b in machineIx.Query(p.Bounds.Grow(.1)))
             {
                 if(++visited>2_000_000||Overlap(p,b))return false;

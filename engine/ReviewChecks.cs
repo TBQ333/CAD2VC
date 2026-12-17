@@ -37,7 +37,7 @@ internal static class ReviewChecks
         Assert(ReviewModel.Key(sample)==ReviewModel.Key(sample with {Center=new(240,100),Angle=-36,
             Profile=profile.Reverse().ToArray()}));
         Assert(ReviewModel.Key(sample)!=ReviewModel.Key(sample with {Mirrored=true}));
-        foreach(string mode in new[]{"full","lite","off","loss","collision","blocked","aperture","angled"})
+        foreach(string mode in new[]{"full","lite","off","loss","collision","blocked","aperture","angled","leaf","unbound"})
         {
             var p=new Plan{InsUnits=4,Review=mode!="off"};
             if(mode=="loss")p.Miss("UNKNOWN_UNITS");
@@ -48,6 +48,15 @@ internal static class ReviewChecks
             if(mode=="collision")p.DeviceOccurrences.Add(sample with {Path="over",Center=new(200,0)});
             if(mode=="blocked")p.Obstructions.Add(new("unknown",Assembly3dGeometry.BoxPoly(default,new(1,0),80,500)));
             if(mode=="angled")p.Obstructions.Add(new("clear",Assembly3dGeometry.BoxPoly(new(-930,560),new(1,0),90,90)));
+            if(mode is "leaf" or "unbound")
+            {
+                // A review choice cannot invade a measured swing even if
+                // the jamb walls have not yet earned a lintel.
+                var o=mode=="leaf"?new V(-300,-1000):new V(-600,0);
+                Result.ReservedSwing motion=new(Assembly3dGeometry.BoxPoly(o+new V(600,0),new(1,0),1200,200),
+                    [new LeafSector(o,new(1,0),new(0,1),1200)]);
+                r.DoorMotion=new([motion],s=>s.Bounds);
+            }
             if(mode=="aperture")
             {
                 foreach(int sign in new[]{-1,1})
@@ -59,7 +68,7 @@ internal static class ReviewChecks
                     Gross:3600,Height:3000,Axis:new(1,0),Peer:"right"));
             }
             new Assembly3d(r).Run(mode=="lite"?null:catalog);
-            int expected=mode switch {"off" or "loss"=>0,"collision" or "blocked" or "aperture"=>2,_=>3};
+            int expected=mode switch {"off" or "loss"=>0,"collision" or "blocked" or "aperture" or "leaf" or "unbound"=>2,_=>3};
             Assert(r.Equipment.Count==expected&&r.Equipment.All(e=>e.Status==Result.Preview&&e.Catalog==null));
             if(expected>0)Assert(r.ReviewFamilies.Count==2&&r.ReviewFamilies.All(f=>f.Options.Count==(mode=="lite"?0:1))&&
                 r.Equipment.Count(e=>e.Mirrored)==1);

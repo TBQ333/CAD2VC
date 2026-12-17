@@ -5,7 +5,12 @@ internal sealed partial class Spatial
     // The rotation centre of an open door is often halfway through the
     // drawn leaf. Measure the entire symbol, not just the quarter arc.
     sealed record Leaf(Sweep Arc,V Jamb,V Closed,V Across,V Open,string[] Lines);
-    sealed record Swing(Seg Span,Seg StartJamb,Seg EndJamb,Leaf[] Leaves);
+    sealed record Swing(Seg Span,Seg StartJamb,Seg EndJamb,Leaf[] Leaves)
+    {
+        internal Result.ReservedSwing Motion {get;}=new(
+            Assembly3dGeometry.Rect(Span.A,Span.B,Span.Width),
+            Leaves.Select(l=>new LeafSector(l.Arc.Center,l.Across,l.Open,l.Arc.Radius)).ToArray());
+    }
     readonly List<Swing> measuredSwings=[];
     readonly HashSet<string> leafStrokes=new(StringComparer.Ordinal);
     Index<Swing>? swingIndex;
@@ -95,16 +100,27 @@ internal sealed partial class Spatial
         if(measuredSwings.Count==0)return;
         plan.Info("MEASURED_SWING_CLEAR",measuredSwings.Count);
         swingIndex=new(measuredSwings,s=>s.Span.Box.Grow(s.Span.Width*.5));
+        r.DoorMotion=new(measuredSwings.Select(s=>s.Motion),s=>s.Bounds);
     }
 
     bool CoversSwing(Seg edge)
     {
         if(swingIndex==null)return false;
         var wall=Assembly3dGeometry.Rect(edge.A,edge.B,edge.Width);
-        foreach(var swing in swingIndex.Query(Box.Around(wall)))
+        const double tol=Assembly3dGeometry.Tol;
+        foreach(var swing in swingIndex.Query(Box.Around(wall).Grow(tol)))
         {
             var s=swing.Span;
-            if(Assembly3dGeometry.Intersects(wall,Assembly3dGeometry.Rect(s.A,s.B,s.Width)))return true;
+            if(Assembly3dGeometry.Intersects(wall,swing.Motion.Threshold))return true;
+            // A sill line along the open edge can pair with a short piece
+            // of unrelated linework and form a false wall just OUTSIDE the
+            // aperture. Do not erase a crossing wall or a longer partition.
+            if(!Parallel(edge,s.U))continue;
+            double a=(edge.A-s.A).Dot(s.U),b=(edge.B-s.A).Dot(s.U);
+            double distance=Math.Abs((edge.Mid-s.A).Dot(s.U.Left));
+            if(Math.Min(a,b)<-tol||Math.Max(a,b)>s.Length+tol||
+                Math.Abs(distance-(s.Width+edge.Width)*.5)>tol)continue;
+            if(swing.Motion.Sectors.Any(q=>q.Penetrates(wall)))return true;
         }
         return false;
     }

@@ -48,6 +48,7 @@ internal sealed partial class Assembly3d(Result r)
         MeasureVoids();
         foreach(var (a,b) in clashes) HoldMixed(a.OwnerId,a.Status,b.OwnerId,b.Status);
         foreach(var (a,b) in intrusions) HoldMixed(a.OwnerId,a.Status,b.OwnerId,b.Status);
+        HoldDoorMotion();
         ApplyConfidenceHolds();
         // Preserve any findings on decoded local geometry, but never
         // promote that limited analysis into a complete-source receipt.
