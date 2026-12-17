@@ -74,6 +74,7 @@ internal sealed partial class Spatial(Plan plan)
         BindMeasuredSwings();
         Gaps();
         Promote();
+        CloseMeasuredJunctions();
         return r;
     }
 

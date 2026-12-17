@@ -136,6 +136,10 @@ internal sealed partial class Spatial
             {
                 if(++conflictWork>2048) {Hold(p.Axis.Mid,"MEDIAL_CONFLICT_BUDGET");return true;}
                 if(p==other) continue;
+                // A repeated tracing of the same two physical faces is
+                // not a third rail. Actual extra tracks still veto the band
+                // through RawRailVetoes. Consolidation retains all references.
+                if(SameSupport(p.Axis,other.Axis)&&SameSupport(other.Axis,p.Axis))continue;
                 var u=p.Axis.U;
                 double x=(other.Axis.A-p.Axis.A).Dot(u), y=(other.Axis.B-p.Axis.A).Dot(u);
                 if(Math.Min(p.Axis.Length,Math.Max(x,y))-Math.Max(0,Math.Min(x,y))>5) return true;
