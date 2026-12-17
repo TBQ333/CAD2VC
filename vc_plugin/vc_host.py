@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 import zipfile
 
 from .blueprint import safe_path, _bounded_read, _pairs, _nonfinite
-from .geometry_host import mesh_for
+from .geometry_host import mesh_for, verify_triangles
 from .placement import HostUnsupported, HostUncertain, PlacementError, _MARKERS, _near
 
 
@@ -135,7 +135,27 @@ def _local_catalog_path(value,official_root):
     if not isinstance(value,str) or not value or len(value)>4096 or any(ord(c)<32 for c in value):
         raise ValueError
     url=urlsplit(value)
-    if url.scheme.casefold()!="file" or url.netloc.casefold() not in ("","localhost") or url.query or url.fragment:
+    if url.query or url.fragment:
+        raise ValueError
+    if url.scheme.casefold()=="https":
+        # Offline eCatalog XML also uses web identifiers for files already
+        # installed in Models. Map only this version's own Components subtree.
+        # No URL is opened. The local archive and native VCID must still agree.
+        prefix="/elib/"+official_root.name+"/eCat/Components/"
+        if (url.netloc.casefold()!="ecat.visualcomponents.net" or official_root.name not in ("5.1","5.2")
+                or not url.path.startswith(prefix) or not official_root.is_absolute()):
+            raise ValueError
+        parts=[unquote(s,encoding="utf-8",errors="strict") for s in url.path[len(prefix):].split("/")]
+        if (not parts[-1].lower().endswith(".vcmx") or
+            any(not p or p.endswith(("."," ")) or any(ord(c)<32 or c in '/\\:*?"<>|' for c in p)
+                for p in parts)):
+            raise ValueError
+        models=official_root/"Models"/"Components"
+        target=models.joinpath(*parts)
+        if not target.is_relative_to(models):
+            raise ValueError
+        return str(target)
+    if url.scheme.casefold()!="file" or url.netloc.casefold() not in ("","localhost"):
         raise ValueError
     raw=unquote(url.path,encoding="utf-8",errors="strict")
     if os.name=="nt" and re.match(r"^/[a-zA-Z]:/",raw):
@@ -459,7 +479,8 @@ class VcHost:
         try:
             self.set_visible(world,ref,False)
             label = "CAD2VC Envelope"
-            if row.get("role") == "equipment_proxy":
+            role = row.get("role")
+            if role == "equipment_proxy":
                 label = "CAD2VC C 占位 {} {}".format(row["groupId"], row["ownerId"])
                 ref.Name = label
             feat=ref.RootFeature.create(self.features.vcFeatureType.GEOMETRY,label)
@@ -468,16 +489,49 @@ class VcHost:
             ids=[mesh.addPoint(self.core.vcVector.new(*point)) for point in points]
             for a,b,c in triangles:
                 mesh.addTriangle(ids[a],ids[b],ids[c])
+            # Native materials are optional. Preserve the host default on
+            # installations that have a different local material library.
+            lookup=getattr(self.app,"findMaterial",None)
+            if callable(lookup):
+                try:
+                    name={"column":"steel","fence_post":"dark_grey","fence_panel":"transp_yellow",
+                          "equipment_proxy":"transp_blue","wall_body":"grey","lintel":"grey","sill":"grey"}.get(role)
+                    material=lookup(name) if name else None
+                    if material is not None:
+                        mesh.Material=material
+                except (AttributeError,LookupError,RuntimeError,TypeError,ValueError):
+                    pass
             mesh.update()
             update=getattr(g,"update",None)
             if callable(update):
                 update()
             g.setModified()
+            # The editable feature is distinct from evaluated node geometry.
+            # Component.update alone can leave an empty, apparently valid root.
+            feat.rebuild()
             ref.update()
+            self.verify_shape(world,ref,row,origin)
             return ref
         except Exception:
             self._discard_new(world,ref)
             raise
+
+    def verify_shape(self,world,ref,row,origin):
+        self._check(world)
+        if row.get("equipment") is not None:
+            eq=row["equipment"]
+            lower=self.fit(world,ref,eq)
+            if lower is not None:
+                matrix=self.read_pose(world,ref)
+                base=tuple(matrix[i+12]+sum(lower[j]*matrix[j*4+i] for j in range(3)) for i in range(3))
+                if not _near(base,(*eq["centerMm"],row["zMinMm"]),.002):
+                    raise HostUnsupported("catalog base or center shifted after publication")
+            return
+        try:
+            points,triangles=mesh_for(row,origin)
+            verify_triangles(points,triangles,ref.Geometry.GeometrySets)
+        except (AttributeError,IndexError,TypeError,ValueError,RuntimeError) as exc:
+            raise HostUnsupported("NATIVE_MESH_READBACK_FAILED") from exc
 
     @property
     def indexing(self):
@@ -759,8 +813,16 @@ class VcHost:
         offset=eq.get("catalogOriginToCenterMm",eq.get("localOffsetMm"))
         size=tuple(2*d for d in half)
         lower=(center[0],center[1],center[2]-half[2])
-        # Do not guess exposed options, scale a guided conveyor, or use an
-        # invisible work envelope as geometric evidence. Mismatch abstains.
+        # Only manually reviewed suggestions can use a rounded index. The
+        # independently measured footprint still has to fit its reservation.
+        if eq.get("matchReason")=="USER_SELECTED_SIMILAR" and eq.get("status")=="USER_CONFIRMED":
+            allowed=eq.get("reservationMm")
+            if (not allowed or len(allowed)!=2 or not all(math.isfinite(x) and x>0 for x in (*size,*allowed))
+                    or not _near(size,eq["sizeMm"],.20) or not _near(lower,offset,.20)
+                    or any(size[i] > allowed[i]+.002 for i in (0,1))):
+                raise HostUnsupported("native asset outside reviewed reservation or anchor")
+            return lower
+        # Verified exact assets keep the original, stricter identity gate.
         if not _near(size,eq["sizeMm"],.05) or not _near(lower,offset,.05):
             raise HostUnsupported("native asset envelope does not match the signed dimensions and anchor")
 
@@ -858,3 +920,6 @@ class VcHost:
             raise HostUnsupported("native camera has no target setter")
         setattr(camera,attr,self.core.vcVector.new(*look))
         camera.Eye=self.core.vcVector.new(*eye)
+        render=getattr(self.app,"render",None)
+        if callable(render):
+            render()

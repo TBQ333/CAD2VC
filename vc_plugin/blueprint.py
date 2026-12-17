@@ -432,6 +432,7 @@ class Blueprint:
                             "MODEL_EXCEEDS_FOOTPRINT")
                     equipment.update(status="USER_CONFIRMED", category=model["category"], mirrored=False,
                                      sourceReflected=family["reflected"], matchReason="USER_SELECTED_SIMILAR",
+                                     reservationMm=[depth,width] if turn%2 else [width,depth],
                                      vcCatalogHint=model["catalogId"], sizeMm=model["sizeMm"].copy(),
                                      yawDeg=(equipment["yawDeg"]+90*turn)%360,
                                      catalogOriginToCenterMm=model["originToCenterMm"].copy())

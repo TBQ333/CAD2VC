@@ -62,6 +62,30 @@ class ReviewTests(unittest.TestCase):
             self.timer.pulse()
         self.fail("session stalled")
 
+    def test_reviewed_pose_uses_actual_base_and_rotated_reservation(self):
+        s = self.session
+        fit = self.host.fit
+        def measured(world, ref, eq):
+            fit(world,ref,eq)
+            self.assertEqual(eq["reservationMm"],[500,1000])
+            x,y,z = eq["catalogOriginToCenterMm"]
+            return x+.02,y-.04,z-.1
+        self.host.fit = measured
+        s.confirm_equipment({"G2":"B1R"})
+        self.finish()
+        self.assertEqual(s.state, "COMPLETE")
+        for ref in self.host.generated:
+            p = ref.matrix
+            eq = ref.fit_record
+            x,y,z = eq["catalogOriginToCenterMm"]
+            self.assertAlmostEqual(p[12]+(x+.02)*p[0]+(y-.04)*p[4],eq["centerMm"][0])
+            self.assertAlmostEqual(p[13]+(x+.02)*p[1]+(y-.04)*p[5],eq["centerMm"][1])
+            self.assertAlmostEqual(p[14]+z-.1,0)
+        s.placement.begin(self.bp.equipment_batch({"G2":"B1R"}))
+        self.assertFalse(s.placement.busy)
+        self.assertEqual(s.clear(),2)
+        self.host.assert_originals(self.before)
+
     def test_mixed_batch_clones_and_returns_the_actual_center(self):
         s = self.session
         self.assertFalse(self.bp.catalog_demand())

@@ -360,7 +360,12 @@ class Session:
                     self._job.cancel()
                 self._job = None
                 self._cancel_index()
-                self.error = str(exc) if isinstance(exc,ContractError) else "ENGINE_POLL_FAILED"
+                if isinstance(exc, ContractError):
+                    self.error = str(exc)
+                elif self.blueprint is not None:
+                    self.error = "PLACEMENT_START_FAILED"
+                else:
+                    self.error = "ENGINE_POLL_FAILED"
                 self.state = "CANCELLED" if self._cancel_requested else "FAILED"
                 self._stop_ui()
                 return True
@@ -414,6 +419,8 @@ class Session:
         diagnostics = tuple(getattr(self.placement,"last_diagnostics",()))
         if getattr(self.placement,"busy",False) or "ROLLBACK_VERIFICATION_FAILED" in diagnostics:
             return "PLACEMENT_ROLLBACK_REQUIRED"
+        if "NATIVE_MESH_READBACK_FAILED" in diagnostics:
+            return "NATIVE_MESH_READBACK_FAILED"
         if "UNPROVEN_NATIVE_MUTATION" in diagnostics:
             return "UNPROVEN_NATIVE_MUTATION"
         if any(isinstance(d,str) and ("catalog" in d.lower() or "asset" in d.lower()) for d in diagnostics):

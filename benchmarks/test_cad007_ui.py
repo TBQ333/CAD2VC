@@ -153,6 +153,26 @@ class CommandPanel(unittest.TestCase):
                 finally:
                     command.OnClose()
 
+    def test_manual_group_selection_clears_stale_model_and_choice(self):
+        with self.panel() as (p, props, *_):
+            p._queue = ["G12", "G43"]
+            p._families = {"G12": dict(signature="b"*64,reflected=False,eligible=4,widthMm=1270,depthMm=660,
+                                       options=[{"name":"Test cabinet"}])}
+            p._dividers = {"G43":3}
+            group = props["当前组 ID"]
+            group.Value = "G12"
+            group.OnChanged.fn()
+            self.assertEqual(p.value("model1"),"Test cabinet")
+            p._fields["option"].Value = "B1"
+            group.Value = "G43"
+            group.OnChanged.fn()
+            self.assertEqual(p.value("option"),"")
+            self.assertEqual(p.value("model1"),"")
+            self.assertIn("开口隔栏", p.value("review"))
+            group.Value = "G404"
+            group.OnChanged.fn()
+            self.assertEqual(p.value("review"),"")
+
     def test_button_wiring_cancel_close_and_status(self):
         self.assertNotIn("已落位", winui.caption(0, 0)[0])
         self.assertEqual(winui.caption(1, 4, steps=True), ("装配进度 1 / 4 步   ·   25%", .25))

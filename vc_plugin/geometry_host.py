@@ -9,6 +9,47 @@ MAX_CYLINDER_FACETS=512
 CYLINDER_RADIAL_ERROR_MM=.02
 
 
+def verify_triangles(points, triangles, sets):
+    """Check the evaluated node. VC splits vertices along sharp edges and may reindex faces."""
+    def key(v):
+        return float(v.X), float(v.Y), float(v.Z)
+
+    # A node is local to its base point. Allow a single-precision conversion
+    # of long members, never a relative tolerance on plant world coordinates.
+    eps = max(.002, min(.02, max(abs(x) for p in points for x in p)*1.2e-7))
+    cache = {p:i for i,p in enumerate(points)}
+    faces = {tuple(sorted(t)) for t in triangles}
+    if len(faces) != len(triangles) or not faces:
+        raise ValueError("invalid source mesh")
+    for mesh in sets:
+        count = getattr(mesh, "TriangleCount", 0)
+        if not count:
+            continue
+        if count > len(faces) or not 3 <= mesh.PointCount <= 3*count:
+            raise ValueError("native triangle count mismatch")
+        local = []
+        for i in range(mesh.PointCount):
+            p = key(mesh.getPoint(i))
+            if p not in cache:
+                if not all(map(math.isfinite, p)):
+                    raise ValueError("nonfinite native mesh point")
+                j = min(range(len(points)), key=lambda n:math.dist(points[n],p))
+                if math.dist(points[j],p) > eps:
+                    raise ValueError("native mesh point outside authored envelope")
+                cache[p] = j
+            local.append(cache[p])
+        for i in range(count):
+            t = mesh.getTriangle(i)
+            if len(t) != 3 or not all(0 <= j < len(local) for j in t):
+                raise ValueError("invalid native triangle")
+            face = tuple(sorted(local[j] for j in t))
+            if face not in faces:
+                raise ValueError("duplicate or altered native triangle")
+            faces.remove(face)
+    if faces:
+        raise ValueError("empty or incomplete native mesh")
+
+
 def mesh_for(row,origin):
     ox,oy,oz=origin
     low,high=row["zMinMm"]-oz,row["zMaxMm"]-oz

@@ -343,6 +343,20 @@ class BlueprintAndSession(unittest.TestCase):
             cfg.write_text(json.dumps({"VCID:{A}":"first","a":"second"}))
             self.assertEqual(read_asset_index(cfg),{"a":None})
 
+    def test_ecat_installed_only_same_version_and_safe_path(self):
+        from vc_plugin.vc_host import _local_catalog_path
+        root=OUT.absolute()/"5.2"
+        url="https://ecat.visualcomponents.net/elib/5.2/eCat/Components/"
+        self.assertEqual(_local_catalog_path(url+"Robot/Cabinet%20A.vcmx",root),
+                         str(root/"Models"/"Components"/"Robot"/"Cabinet A.vcmx"))
+        for invalid in ("..","%2e%2E","%2fetc","%5cshare","c%3A","a?b","a#b","","a\\b","a.","a "):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                _local_catalog_path(url+invalid+"/a.vcmx",root)
+        for bad in (url.replace("5.2","5.1"),url.replace(".net",".net.invalid"),
+                    url.replace("Components/","Layouts/"),url.replace("https:","http:")):
+            with self.assertRaises(ValueError):
+                _local_catalog_path(bad+"a.vcmx",root)
+
     def test_official_catalog_local_only_and_incremental_owned_schema3_cache(self):
         from unittest.mock import patch
         from xml.etree import ElementTree as ET
@@ -469,6 +483,25 @@ class BlueprintAndSession(unittest.TestCase):
                 malicious.write_text(json.dumps(cand),encoding="utf-8")
                 with self.assertRaises(CE,msg=mode):
                     B.load(malicious,expected_sha=raw["source"]["sha256"])
+
+    def test_frame_uses_current_world_and_restores_when_rejected(self):
+        h=MockHost(BUILD_MESH)
+        p=P(h)
+        self.assertFalse(p.frame())
+        p.begin([body("a","first",500000),body("b","second",525000)])
+        self.assertFalse(p.frame())
+        drive(p)
+        self.assertTrue(p.frame())
+        self.assertEqual(h.current.camera[1],(512625.,130.,600.))
+        self.assertTrue(p.frame("first"))
+        self.assertEqual(h.current.camera[1],(500125.,130.,600.))
+        previous=h.current.camera
+        h.camera_clamp_once=True
+        self.assertFalse(p.frame("second"))
+        self.assertEqual(h.current.camera,previous)
+        self.assertFalse(p.frame("missing"))
+        p.clear()
+        self.assertFalse(p.frame())
 
     def test_user_issue_real_svg_camera_readback_and_restore(self):
         captured=[]
@@ -658,6 +691,14 @@ class Transactions(unittest.TestCase):
             h.fit(world,ref2,claimed)
             self.assertEqual(ref.VCID,"cad-model-42")
             self.assertEqual(ref2.VCID,"cad-model-42")
+            suggestion=dict(claimed,matchReason="USER_SELECTED_SIMILAR",status="USER_CONFIRMED",
+                            sizeMm=[2839.96,939.96,719.86],reservationMm=[2840,940],
+                            catalogOriginToCenterMm=[147,82,-.1])
+            self.assertEqual(h.fit(world,ref,suggestion),(147.,82.,0.))
+            for edit in ({"reservationMm":[2839.95,940]},{"sizeMm":[2840,940,719.6]},
+                         {"catalogOriginToCenterMm":[147.3,82,0]},{"matchReason":"EXACT"}):
+                with self.assertRaises(HU):
+                    h.fit(world,ref,{**suggestion,**edit})
             for edit in ({"vcCatalogHint":"looks-similar"},{"sizeMm":[2953.6,977.6,720]},
                          {"catalogOriginToCenterMm":[147,80,0]}):
                 with self.assertRaises(HU):
@@ -895,6 +936,14 @@ class ApiCreationBoundary(unittest.TestCase):
                 self.triangles.append((a,b,c))
             def update(self):
                 events.append(("mesh",self.ref.Name))
+            @property
+            def PointCount(self):return len(self.points)
+            @property
+            def TriangleCount(self):return len(self.triangles)
+            def getPoint(self,i):
+                x,y,z=self.points[i]
+                return SimpleNamespace(X=x,Y=y,Z=z)
+            def getTriangle(self,i):return self.triangles[i]
 
         class Node:
             def __init__(self, name, parent=None):
@@ -908,7 +957,11 @@ class ApiCreationBoundary(unittest.TestCase):
                 self.Body=Mesh(self)
                 geometry=SimpleNamespace(createGeometrySet=lambda _:self.Body,
                                          update=lambda:None,setModified=lambda:None)
-                self.RootFeature=SimpleNamespace(create=lambda *args:SimpleNamespace(Geometry=geometry))
+                self.Geometry=SimpleNamespace(GeometrySets=[])
+                def rebuild():
+                    if not getattr(world,"empty_after_rebuild",False):
+                        self.Geometry.GeometrySets=[self.Body]
+                self.RootFeature=SimpleNamespace(create=lambda *args:SimpleNamespace(Geometry=geometry,rebuild=rebuild))
             @property
             def Visible(self):
                 return self._visible
@@ -961,6 +1014,21 @@ class ApiCreationBoundary(unittest.TestCase):
         self.assertFalse(w.LayoutModified)
         h.mark_layout_modified(w)
         self.assertTrue(w.LayoutModified)
+
+    def test_no_success_with_unbuilt_or_incomplete_node_geometry(self):
+        from vc_plugin.placement import HostUnsupported
+        h,w,node,owner,keeper,events=self.native()
+        w.empty_after_rebuild=True
+        row=body("mesh-probe")
+        with self.assertRaisesRegex(HostUnsupported,"NATIVE_MESH_READBACK_FAILED"):
+            h.create(w,row,(0,20,480))
+        self.assertEqual(w.Components,[owner,keeper])
+        w.empty_after_rebuild=False
+        ref=h.create(w,row,(0,20,480))
+        h.verify_shape(w,ref,row,(0,20,480))
+        ref.Body.triangles[1]=ref.Body.triangles[0]
+        with self.assertRaises(HostUnsupported):
+            h.verify_shape(w,ref,row,(0,20,480))
 
     def test_nonroot_replacement_or_old_reparent_never_writes_or_cleans_unproven_handles(self):
         from vc_plugin.placement import HostUncertain

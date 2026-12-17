@@ -214,7 +214,7 @@ class Panel:
         self._review_bp = None
         self._committed, self._mapping, self._families, self._dividers, self._queue = {}, {}, {}, {}, []
         self._view_token = object()
-        self._overview_bp = self._preview_bp = None
+        self._overview_bp = self._preview_bp = self._framed_bp = None
         self._overview_key = self._overview_text = None
         self._overview_facts = {}, 0, None
         self._log = None
@@ -232,13 +232,19 @@ class Panel:
         for key, label, value in (
                 ("drawing", "原始 DWG/DXF 本机路径", ""),
                 ("status", "CAD2VC 状态", "就绪，请填原始图纸路径"),
-                ("overview", "组与问题摘要", ""),
+                ("structure", "结构已摆", ""),
+                ("barriers", "边界已摆", ""),
+                ("models", "设备已摆", ""),
                 ("queue", "待核对范围", ""),
-                ("heights", "墙高,柱高,栏高,门净高 (mm)", "{wall},{column},{fence},{door}".format(**profile)),
-                ("widths", "占位高,单线墙厚 (mm)", "{proxy},{singleWidth}".format(**profile)),
-                ("group", "当前组 ID（确认或撤销）", ""),
-                ("review", "组内方案与方向", ""),
-                ("option", "设备方案 B1 / C / 全部C / 复用", ""),
+                ("heights", "墙,柱,栏,门高 mm", "{wall},{column},{fence},{door}".format(**profile)),
+                ("widths", "占位高,单墙厚", "{proxy},{singleWidth}".format(**profile)),
+                ("group", "当前组 ID", ""),
+                ("review", "方向和占地", ""),
+                ("model1", "相似 B1", ""),
+                ("model2", "相似 B2", ""),
+                ("model3", "相似 B3", ""),
+                ("option", "填 B1/C/全部C/复用", ""),
+                ("overview", "组与问题摘要", ""),
                 ("preview", "安全预览与默认高度", self.session.preview_summary()),
                 ("issue", "问题号（相机与局部 SVG）", ""),
                 ("topview", "可选顶视库覆盖（空白优先包内库）", ""),
@@ -248,18 +254,25 @@ class Panel:
                 p = cmd.Properties.create(vc.vcPropertyType.STRING, label)
             p.Value = value
             self._fields[key] = p
+        self._group_callback = self._on_group
+        group = self._fields["group"]
+        if getattr(group, "OnChanged", None) is not None:
+            group.OnChanged.reset()
+            group.OnChanged += self._group_callback
         for text, action in (
                 ("分析图纸（只读）", lambda:self.scan(False)),
                 ("一键安全布置", self.auto),
                 ("一键布置全部安全预览结构（墙+柱+围栏）", lambda: self.scan(False, preview=True)),
+                ("总览已摆模型", self._frame),
                 ("下一组", lambda:self._focus(1)),
                 ("上一组", lambda:self._focus(-1)),
                 ("看本组图与模型朝向", self._view_group),
+                ("定位已摆的当前组", lambda:self._frame(self.value("group").upper())),
                 ("确认设备方案（R 反向）", self._review_choices),
                 ("确认本组结构或隔栏", lambda:self.session.confirm_group(self.value("group").upper())),
                 ("批量确认全部开口隔栏", self.session.confirm_dividers),
                 ("记住已摆设备的选型", self._save_choices),
-                ("撤销所填结构组", lambda:self.session.undo_group(self.value("group"))),
+                ("撤销当前组", lambda:self.session.undo_group(self.value("group").upper())),
                 ("导航所填问题", lambda:self.session.pick_issue(self.value("issue"))),
                 ("打开所填问题的 15m 切片", lambda:self.session.pick_issue(self.value("issue"), True)),
                 ("取消当前任务", self.session.cancel),
@@ -317,9 +330,16 @@ class Panel:
             "UNDO_DEPENDENCY_CLEAR_ALL": "本组与其他托管组共用结构，请一键清场",
             "SELECT_DWG_OR_DXF": "请填写原始 DWG 或 DXF 路径",
             "SESSION_BUSY": "任务进行中，请先取消或等待完成",
+            "NATIVE_MESH_READBACK_FAILED": "实体网格不完整，本批已回滚",
+            "PLACEMENT_START_FAILED": "已完成分析，无法在当前布局开始装配",
+            "PLACEMENT_WORLD_UNAVAILABLE": "当前布局不可用或已切换，请核对场景",
+            "PLACEMENT_REJECTED": "实体校验未通过，本批已回滚",
+            "ENGINE_POLL_FAILED": "无法读取引擎结果，请检查本机日志",
+            "CAMERA_NOT_READY": "没有可定位的已摆模型或相机未就绪",
             "SELECT_FAMILIES": "请选择未摆组，填写 B1、B1R、C、全部C、复用或 G1=C,G2=B1",
             "NO_COMMITTED_CHOICES": "请先完成至少一组设备布置",
             "MAPPING_UNAVAILABLE": "本机选型记录不可用，未覆盖原文件",
+            "CHECK_NEW_GROUP": "组号已变，请核对新组的型号后重选",
             "MODEL_UNAVAILABLE": "当前组无此型号，请看本组图或填 C",
             "EXPLICIT_MODEL_CHOICE_REQUIRED": "这是设备组，请填方案后点击确认设备方案",
             "NO_SIMILAR_LOCAL_ASSET": "本机无法核验所选模型，可改选型号或用 C 占位",
@@ -422,14 +442,42 @@ class Panel:
     def _pending(self):
         return {g:f for g, f in self._families.items() if g not in self.session.choices}
 
+    def _frame(self, group=None):
+        self.session._ready()
+        try:
+            if self.session.placement.frame(group):
+                return True
+        except Exception:
+            self._record("CAMERA_NOT_READY")
+        raise self._err("CAMERA_NOT_READY")
+
+    def _on_group(self, *_):
+        if self._view_token is None:
+            return False
+        try:
+            # A newly typed ID must never leave a different family's
+            # description, suggested models or pending B choice on screen.
+            self._set("option", "")
+            if self.value("group").upper() in self._queue:
+                self._focus()
+            else:
+                for name in ("review","model1","model2","model3"):
+                    self._set(name, "")
+        except Exception:
+            self._record("GROUP_REFRESH_FAILED")
+        return False
+
     def _focus(self, move=0):
+        for i in range(1,4):
+            self._set("model"+str(i), "")
         if not self._queue:
             self._set("review", "当前无可确认的设备或隔栏")
             return
         gid = self.value("group").upper()
         index = self._queue.index(gid) if gid in self._queue else 0
         gid = self._queue[(index+move) % len(self._queue)]
-        self._set("group", gid)
+        if self.value("group").upper() != gid:
+            self._set("group", gid)
         if move:
             self._set("option", "")
         if gid in self._families:
@@ -441,11 +489,11 @@ class Panel:
             elif gid in _reused({gid:f}, self._mapping):
                 text += " · 已存 " + _reused({gid:f}, self._mapping)[gid]
             for n, m in enumerate(f["options"], 1):
-                text += "  B{} {}".format(n, m["name"])
-            text += "  C 占位"
+                self._set("model"+str(n), m["name"])
         else:
             text = "{} · 开口隔栏 {} 段，先核对物流缺口".format(gid, self._dividers[gid])
         self._set("review", text)
+        self._shown_group = gid
 
     def _view_group(self):
         bp = self.session.blueprint
@@ -459,6 +507,13 @@ class Panel:
 
     def _review_choices(self):
         pending = self._pending()
+        current = self.value("group").upper()
+        code = self.value("option").upper()
+        if (current in pending and current != getattr(self,"_shown_group",None)
+                and code[:1] in ("B","C") and "=" not in code):
+            self._focus()
+            self._set("option", "")
+            raise self._err("CHECK_NEW_GROUP")
         choices = _selection(self.value("option"), self.value("group").upper(), pending, self._mapping)
         self._record("REVIEW_CHOICE", families=len(choices), models=sum(c!="C" for c in choices.values()))
         return self.session.confirm_equipment(choices, self.value("assets"))
@@ -483,6 +538,8 @@ class Panel:
         self._mapping = {}
         if bp is None:
             self._set("review", "")
+            for i in range(1,4):
+                self._set("model"+str(i), "")
             self._set("queue", "")
             return
         if self._families:
@@ -493,9 +550,7 @@ class Panel:
         red = [k for k,i in bp.issues.items() if i["severity"] == "RED"]
         if red:
             self._set("issue", red[0])
-        self._set("queue", "设备 {} 组 {} 件 · 隔栏 {} 组 {} 段 · 待查 {} 项".format(
-            len(self._families), sum(f["eligible"] for f in self._families.values()),
-            len(self._dividers), sum(self._dividers.values()), len(red)))
+        self._red_count = len(red)
         self._focus()
 
     def scan(self, auto, *, preview=False):
@@ -548,6 +603,24 @@ class Panel:
         message = self._safe_code(s.error) if s.error else "请核对托管对象"
         self._notice("失败 · " + code + " · " + message)
 
+    def _compact_summary(self, bp, managed):
+        if managed is None:
+            for k in ("structure","barriers","models","queue"):
+                self._set(k, "暂无法核验本会话")
+            return
+        counts,groups,_ = managed
+        dividers = sum(n for g,n in self._dividers.items() if g in groups)
+        self._set("structure","墙 {}   柱 {}   门洞 {}".format(
+            counts.get("wall_body",0), counts.get("column",0), counts.get("opening",0)))
+        self._set("barriers","围栏 {}   开口隔栏 {} 段".format(
+            max(0,counts.get("fence_panel",0)-dividers), dividers))
+        self._set("models","精确 {}   相似 B {}   占位 C {}".format(
+            counts.get("equipment",0), counts.get("equipment_similar",0), counts.get("equipment_proxy",0)))
+        pending = sum(f["eligible"] for g,f in self._families.items() if g not in groups)
+        remaining = sum(n for g,n in self._dividers.items() if g not in groups)
+        self._set("queue","设备 {}   隔栏 {}   红灯 {}".format(
+            pending, remaining, getattr(self,"_red_count",0)) if bp is not None else "")
+
     def _overview(self, bp, placed):
         # Committed native transactions, never analysed envelopes. Cache
         # diagnostic facts by blueprint and formatted counts by commit state.
@@ -573,9 +646,13 @@ class Panel:
             self._overview_bp = bp
         key = bp, placed is not None, tuple(sorted(counts.items())), groups, bodies, len(self.session.skipped_assets)
         if self._overview_key != key:
+            dividers = sum(n for g,n in getattr(self,"_dividers",{}).items() if g in groups)
+            closed = max(0,counts.get("fence_panel", 0) - dividers)
             text = "已布置：墙 {} / 柱 {} / 围栏 {} / 门洞 {} / 设备 {}（本会话已提交）".format(
-                counts.get("wall_body", 0), counts.get("column", 0), counts.get("fence_panel", 0),
-                counts.get("opening", 0), counts.get("equipment", 0))
+                counts.get("wall_body", 0), counts.get("column", 0), closed,
+                counts.get("opening", 0), sum(counts.get(k,0) for k in ("equipment","equipment_similar","equipment_proxy")))
+            if dividers:
+                text += " · 开口隔栏 {} 段".format(dividers)
             if counts.get("equipment_similar") or counts.get("equipment_proxy"):
                 text += " · 相似 B {} / 占位 C {}".format(counts.get("equipment_similar", 0), counts.get("equipment_proxy", 0))
             if bodies:
@@ -637,9 +714,20 @@ class Panel:
         if self._log and self._fields["status"].Value == status:
             self._record("PANEL_READBACK", once=True)
         bp = s.blueprint
-        self._set("overview", self._overview(bp, managed))
         if "queue" in self._fields:
             self._update_review(bp)
+            self._compact_summary(bp,managed)
+            if not managed or not managed[2]:
+                self._framed_bp = None
+            elif bp is not None and self._framed_bp is not bp and state in ("COMPLETE","COMPLETED_WITH_ISSUES"):
+                try:
+                    if self._frame():
+                        self._record("CAMERA_FIT", bodies=managed[2])
+                        self._framed_bp = bp
+                except self._err:
+                    self._record("CAMERA_NOT_READY", once=True)
+                    self._framed_bp = bp
+        self._set("overview", self._overview(bp, managed))
         if state != "PLACING" or self._preview_bp is not bp:
             self._set("preview", s.preview_summary())
             self._preview_bp = bp

@@ -69,6 +69,7 @@ class _Owned:
     key: str
     record: dict
     marked: bool = False
+    nominal: tuple = ()
 
 
 class Placement:
@@ -164,7 +165,7 @@ class Placement:
             unique.add(key)
             previous=self._own.get(key)
             if previous is not None and self._live(previous) and previous.world is self._world:
-                if not self._verified(previous, True) or previous.group!=row["groupId"] or not _near(previous.pose,pose_for(row),.001) or previous.record!=row:
+                if not self._verified(previous, True) or previous.group!=row["groupId"] or not _near(previous.nominal or previous.pose,pose_for(row),.001) or previous.record!=row:
                     raise PlacementError("active placement differs from previous signed body; clear before replacement")
                 continue
             pending.append(deepcopy(row))
@@ -217,7 +218,13 @@ class Placement:
         self.host.set_markers(world,ref,marks)
         item.marked=self.host.get_markers(world,ref)==marks
         if eq is not None:
-            self.host.fit(world,ref,eq)
+            measured=self.host.fit(world,ref,eq)
+            if isinstance(measured,tuple) and row.get("representation","").startswith("B"):
+                # Index dimensions are rounded. Retain the requested centre and
+                # heading, and sit the measured model base exactly on the floor.
+                item.nominal=expected
+                actual=dict(eq,catalogOriginToCenterMm=measured)
+                item.pose=expected=pose_for(dict(row,equipment=actual))
             self._prototypes.setdefault(source,ref)
         self.host.set_pose(world,ref,expected)
         if not self._verified(item,False):
@@ -315,8 +322,12 @@ class Placement:
                     if self._cursor==len(self._pending):
                         self._phase,self._cursor="final_barrier",0
                 else:
-                    if not self._verified(self._pending[i],True):
+                    item=self._pending[i]
+                    if not self._verified(item,True):
                         raise PlacementError("published placement identity changed")
+                    check=getattr(self.host,"verify_shape",None)
+                    if callable(check):
+                        check(item.world,item.ref,item.record,item.pose[12:15])
                     self._cursor=i+1
                     if self._cursor==len(self._pending):
                         self._mark_modified(self._world)
@@ -363,6 +374,46 @@ class Placement:
     def undo_group(self,group_id):
         return self._clear(group_id)
 
+    def frame(self, group=None):
+        """Fit the active session using the signed extents already committed to this world."""
+        world=self.host.world()
+        if world is None or self.busy:
+            return False
+        xs,ys,zs=[],[],[]
+        for item in self._own.values():
+            if item.world is not world or (group and item.group!=group):
+                continue
+            r=item.record
+            if r.get("equipment"):
+                e=r["equipment"]
+                x,y=e["centerMm"]
+                radius=math.hypot(*e["sizeMm"][:2])*.5
+                xs.extend((x-radius,x+radius))
+                ys.extend((y-radius,y+radius))
+            elif r.get("circleMm"):
+                x,y=r["circleMm"]["centerMm"]
+                radius=r["circleMm"]["radiusMm"]
+                xs.extend((x-radius,x+radius))
+                ys.extend((y-radius,y+radius))
+            else:
+                for x,y in r.get("polygonMm",()):
+                    xs.append(x)
+                    ys.append(y)
+            zs.extend((r["zMinMm"],r["zMaxMm"]))
+        if not xs:
+            return False
+        target=tuple((max(a)+min(a))*.5 for a in (xs,ys,zs))
+        x,y,z=target
+        width,depth,height=(max(a)-min(a) for a in (xs,ys,zs))
+        # A high oblique view keeps the CAD axes aligned, while making
+        # apertures and heights legible. Reserve vertical space on wide screens.
+        radius=max(5000.,1.28*width,2.14*(.8*depth+.6*height))
+        eye=(x,y-.6*radius,z+.8*radius)
+        if not all(math.isfinite(q) and abs(q)<1.e9 for q in (*target,*eye)):
+            return False
+        prior=self.host.read_camera(world)
+        return prior is not None and self._move_camera(world,prior,eye,target)
+
     def navigate(self,x,y):
         world=self.host.world()
         if (world is None or not all(math.isfinite(t) and abs(t)<=1.e9 for t in (x,y))):
@@ -380,6 +431,10 @@ class Placement:
         new_eye=tuple(a+b for a,b in zip(target,offset))
         if not all(abs(t)<=1.e9 for t in new_eye):
             return False
+        return self._move_camera(world,prior,new_eye,target)
+
+    def _move_camera(self,world,prior,new_eye,target):
+        eye,look=prior
         try:
             self.host.set_camera(world,new_eye,target)
             result=self.host.read_camera(world)
