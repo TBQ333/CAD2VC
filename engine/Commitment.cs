@@ -9,7 +9,15 @@ internal sealed partial class Spatial
         if(plan.HasFatalLoss) return;
         foreach(var issue in r.Issues.Where(i=>i.Severity=="RED"&&i.GroupId!=null)) bad.Add(issue.GroupId!);
         var obstacles=new Index<SolidRegion>(plan.Obstructions,s=>s.Bounds);
-        bool Block(Box b)=>obstacles.Query(b).Any();
+        var embedded=r.Columns.Where(c=>c.Embedded).Select(c=>c.Id).ToHashSet();
+        // An embedded column is a real cutter in Assembly3d. Its fill is
+        // not a second solid. Clearance must still pass on the cut bodies.
+        bool BlockWall(Seg e)
+        {
+            var polygon=Assembly3dGeometry.Rect(e.A,e.B,e.Width);
+            return obstacles.Query(Box.Around(polygon)).Any(s=>r.PaintOwner(s) is not {} id||
+                !embedded.Contains(id)&&Assembly3dGeometry.Intersects(polygon,s.Polygon));
+        }
         HashSet<string> supported=[];
         foreach(var g in r.Groups)
         {
@@ -22,9 +30,9 @@ internal sealed partial class Spatial
         }
         foreach(var w in r.Walls)
             if(w.SourceKind is not ("medial_axis_double" or "wide_polyline" or "hatch_solid")||
-                Block(w.Edge.Box.Grow(w.Edge.Width/2))) bad.Add(w.GroupId);
+                BlockWall(w.Edge)) bad.Add(w.GroupId);
         foreach(var c in r.Columns)
-            if(Block(ColumnMaterialBounds(c.Shape))) bad.Add(c.GroupId);
+            if(obstacles.Query(ColumnMaterialBounds(c.Shape)).Any(s=>!r.OwnedByColumn(s,c.Id))) bad.Add(c.GroupId);
         foreach(var f in r.Fences)
             if(obstacles.Query(f.Edge.Box.Grow(150)).Any(s=>!plan.OwnPost(s,f.Edge))) bad.Add(f.GroupId);
         supported.ExceptWith(bad);

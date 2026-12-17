@@ -23,9 +23,11 @@ internal sealed partial class Spatial
             }
         }
         var occupied=r.Columns.Select(c=>c.Shape.Center).ToHashSet();
+        var owned=r.Columns.SelectMany(c=>c.Shape.Id.Split('+')).ToHashSet(StringComparer.Ordinal);
         foreach(var section in plan.Sections)
         {
             if(section.Width is <200 or >1500 || section.Depth is <200 or >1500 || occupied.Contains(section.Center)) continue;
+            if(section.Id.Split('+').Any(id=>owned.Contains(id)||competingSymbols.Contains(id)))continue;
             var v=V.Polar(section.Yaw*Math.PI/180);
             foreach(var w in walls.Query(Box.Of(section.Center,section.Center).Grow(30)))
             {

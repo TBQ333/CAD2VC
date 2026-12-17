@@ -14,7 +14,7 @@ internal sealed partial class Spatial
         // Count before allocating a BVH or probing arcs. An exploded dense
         // zone must not multiply cost for every unrelated door/fence.
         var owners=new Dictionary<Zone,int>();
-        bool Candidate(Seg e)=>e.Length>=300&&!muted.Contains(e.Id);
+        bool Candidate(Seg e)=>e.Length>=300&&!muted.Contains(e.Id)&&!leafStrokes.Contains(e.Id);
         foreach(var e in plan.Edges)
         {
             if(!Candidate(e)) continue;

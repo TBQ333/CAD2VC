@@ -51,7 +51,7 @@ internal sealed partial class Spatial
 
     void Walls()
     {
-        bool Structural(Seg e)=>!muted.Contains(e.Id)&&!fenceSource.Contains(e.Id)
+        bool Structural(Seg e)=>!muted.Contains(e.Id)&&!fenceSource.Contains(e.Id)&&!leafStrokes.Contains(e.Id)
             && (!markings.Contains(e.Id)||roomEdges.Contains(e.Id));
         var unsafeAreas=new Index<Box>(quarantined.Select(z=>z.Area.Grow(551)),b=>b);
         var strokes=plan.Edges.Where(e=>e.Length>=299.9999&&Structural(e)&&
@@ -63,6 +63,7 @@ internal sealed partial class Spatial
         var groups=new Dictionary<string,List<Result.Wall>>();
         bool Veto(Seg s)
         {
+            if(CoversSwing(s))return true;
             if(devices.Query(s.Box.Grow(100)).Any(d=>d.Grow(50).Contains(s.Mid))) return true;
             return words.Query(s.Box.Grow(s.Width/2+30)).Any(t=>
                 (t.Transport||t.Mark||t.Opening=="window")&&s.Dist(t.At)<=s.Width/2+30)||
@@ -70,7 +71,7 @@ internal sealed partial class Spatial
         }
         foreach(var s in plan.Filled)
         {
-            if(Veto(s)) continue;
+            if(Veto(s)||NearFrame(s)&&!SupportedStyle(s.Id)) continue;
             groups[s.Id]=[new("","",s,"hatch_solid",[s.Id])];
         }
         var work=new Dictionary<Zone,(int visits,int pairs)>();
@@ -80,7 +81,7 @@ internal sealed partial class Spatial
             var s=strokes[i];
             if(s.Width!=0)
             {
-                if(s.Width is >=80 and <=550&&!Veto(s))
+                if(s.Width is >=80 and <=550&&!Veto(s)&&(!NearFrame(s)||SupportedStyle(s.Id)))
                 {
                     groups[s.Id]=[new("","",s,"wide_polyline",[s.Id])];
                     structural.Add(s.Id);
@@ -103,6 +104,7 @@ internal sealed partial class Spatial
                 if(pair==null) continue;
                 var axis=pair.Axis;
                 if(Veto(axis)) continue;
+                if(!EligibleStrip(pair,site,strokes)){plan.Info("UNRELATED_STROKE_PAIR");continue;}
                 pairs.Add(pair);
                 cost.pairs++;
             }
@@ -136,6 +138,7 @@ internal sealed partial class Spatial
             }
             return false;
         }
+        var network=WallNetwork(pairs,rawRailVeto,Conflicts);
         // Preserve the established local conflict IDs and review semantics
         // even when the raw-track precheck vetoes the same candidate earlier.
         // The blocked raw-source set also contains helper rails and is not a
@@ -153,14 +156,18 @@ internal sealed partial class Spatial
         }
         foreach(var p in pairs)
         {
-            if(rawRailVeto.Contains(p))
+            if(network.Contains(p))
+            {
+                exteriorEvidence.Add(p.Axis.Id);
+            }
+            else if(rawRailVeto.Contains(p))
             {
                 if(Conflicts(p))ReportConflict(p);
                 uncertain.Add(p.A.Id);uncertain.Add(p.B.Id);
                 plan.Info("RAW_RAIL_DENSITY_OR_BUDGET");
                 continue;
             }
-            if(exterior.TryGetValue(p,out var bundle))
+            else if(exterior.TryGetValue(p,out var bundle))
             {
                 if(p!=bundle.Outside)continue;
                 foreach(string rail in bundle.Rails) structural.Add(rail);
@@ -176,6 +183,7 @@ internal sealed partial class Spatial
             if(!groups.TryGetValue(p.A.Id,out var members)) groups[p.A.Id]=members=[];
             members.Add(new("","",p.Axis,"medial_axis_double",[p.A.Id,p.B.Id]));
         }
+        RecoverJambWalls(groups,Veto);
         ConsolidateWallSupports(groups);
         foreach(var members in groups.Values.Where(m=>m.Count>0))
         {
@@ -190,6 +198,15 @@ internal sealed partial class Spatial
         foreach(var (face,kind) in rooms)
         {
             if(kind=="forbidden") continue;
+            if(kind=="single_line_envelope"&&face.Ring.Length>16&&
+                (face.Ring.Any(e=>e.Length<200)||face.Ring.Any(e=>structural.Contains(e.Id)))&&
+                face.Ring.Any(e=>NearFrame(e)&&!SupportedStyle(e.Id)))
+            {
+                // An enclosed face cut through the building and a series
+                // of equipment strokes is not an independent room boundary.
+                plan.Info("MIXED_DISCIPLINE_FACE");
+                continue;
+            }
             string id=r.GroupId;
             int before=r.Walls.Count;
             foreach(var s in face.Ring)
@@ -200,18 +217,17 @@ internal sealed partial class Spatial
                 {plan.Info("WALL_BOUNDARY_ALREADY_MEASURED");continue;}
                 r.Walls.Add(new($"W{r.Walls.Count+1}",id,s with {Width=200},kind,[s.Id]));
             }
-            // A large mixed face sometimes has nothing left except tiny
-            // serrated cuts through already measured double rails. Those
-            // residuals are not independent single-line room walls.
-            if(r.Walls.Count-before>=4 && face.Ring.Any(s=>structural.Contains(s.Id)) &&
-                r.Walls.Skip(before).All(w=>w.Edge.Length<600) &&
-                r.Walls.Skip(before).Any(w=>measured.Query(w.Edge.Box).Any(m=>
-                    Assembly3dGeometry.Intersects(Assembly3dGeometry.Rect(m.Edge.A,m.Edge.B,m.Edge.Width),
-                        Assembly3dGeometry.Rect(w.Edge.A,w.Edge.B,w.Edge.Width)))))
+            // Do not extrude the serrated remainder of a face made from
+            // door graphics, process symbols or fittings inside a room.
+            var fragments=r.Walls.Skip(before).ToArray();
+            if(fragments.Length>=4&&face.Ring.Any(s=>structural.Contains(s.Id))&&
+               fragments.Count(w=>w.Edge.Length<600)*2>=fragments.Length&&
+               fragments.Any(w=>measured.Query(w.Edge.Box.Grow(w.Edge.Width)).Any(m=>
+                  Assembly3dGeometry.Intersects(Assembly3dGeometry.Rect(m.Edge.A,m.Edge.B,m.Edge.Width),
+                      Assembly3dGeometry.Rect(w.Edge.A,w.Edge.B,w.Edge.Width)))))
             {
-                plan.Info("MIXED_ROOM_FRAGMENT",r.Walls.Count-before);
-                r.Walls.RemoveRange(before,r.Walls.Count-before);
-                r.Local("BROKEN_ROOM_BOUNDARY",face.Bounds.Mid,"wall_loop");
+                plan.Info("UNSUPPORTED_ROOM_RESIDUE",fragments.Length);
+                r.Walls.RemoveRange(before,fragments.Length);
                 continue;
             }
             if(r.Walls.Count>before)

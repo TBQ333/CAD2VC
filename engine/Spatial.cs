@@ -1,6 +1,6 @@
 namespace Cad2Vc;
 
-internal sealed class Result(Plan plan)
+internal sealed partial class Result(Plan plan)
 {
     public readonly Plan Source=plan;
     public readonly List<Group> Groups=[];
@@ -63,10 +63,15 @@ internal sealed partial class Spatial(Plan plan)
         Columns();
         Density();
         plan.Info("DENSE_STROKE",muted.Count-before);
+        MeasureSwingSymbols();
+        LearnPartitions();
         RoomsAndFences();
         Walls();
+        AttachPerimeterSymbols();
         EmbeddedColumns();
+        r.BindColumnFills();
         ResolveRightAngles();
+        BindMeasuredSwings();
         Gaps();
         Promote();
         return r;
@@ -83,11 +88,18 @@ internal sealed partial class Spatial(Plan plan)
     {
         var candidates=ColumnEnvelopes(plan.Sections.Where(s=>s.Width is >=200 and <=1500 && s.Depth is >=200 and <=1500)
             .OrderBy(s=>s.Center.X).ThenBy(s=>s.Center.Y).ToArray());
+        DetectStructuralFrames(candidates);
         var ix=new Index<Section>(candidates,s=>new(s.Center,s.Center));
         var grid=new List<Section>();
         var rejected=new HashSet<Section>();
         foreach(var s in candidates)
         {
+            if(confirmedStations.Contains(s))continue;
+            if(s.Id.Split('+').Any(competingSymbols.Contains))
+            {
+                rejected.Add(s);
+                continue;
+            }
             // Reject dense rack-foot arrays before taking large strides in their sublattice.
             if(ix.Query(Box.Of(s.Center,s.Center).Grow(3000)).Any(t=>t!=s && SameFamily(t,s) && t.Center.Distance(s.Center)<3000))
                 rejected.Add(s);
@@ -95,6 +107,7 @@ internal sealed partial class Spatial(Plan plan)
         foreach(var s in candidates)
         {
             if(rejected.Contains(s)) continue;
+            if(confirmedStations.Contains(s)) {grid.Add(s);continue;}
             bool Hit(V p)=>ix.Query(Box.Of(p,p).Grow(45)).Any(t=>!rejected.Contains(t)&&ScaledFamily(t,s)&&t.Center.Distance(p)<=45);
             var nearest=ix.Query(Box.Of(s.Center,s.Center).Grow(35000))
                 .Where(t=>t!=s && !rejected.Contains(t)&&ScaledFamily(s,t)).Take(1025).ToArray();

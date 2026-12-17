@@ -105,7 +105,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
                     if(Fills.Try(entity,w.At,id,out var axis,out var reason)) data.Filled.Add(axis);
                     else if(entity is Solid solid&&Blockage.Solid(solid,w.At,out var blocker))
                     {
-                        data.Obstructions.Add(new(id,blocker));
+                        data.Obstructions.Add(new(id,blocker,FromCadSolid:true));
                         V x=blocker[1]-blocker[0],y=blocker[2]-blocker[1];
                         if(Math.Min(x.Length,y.Length)>=30&&Math.Max(x.Length,y.Length)<200&&
                            Math.Max(x.Length,y.Length)<1.4*Math.Min(x.Length,y.Length)&&
@@ -155,6 +155,13 @@ internal sealed partial class Decode(bool captureEquipment=false)
                     break;
                 default: data.Miss("UNSUPPORTED_ENTITY_OR_PLANE"); break;
             }
+            if(entity is not Insert)
+            {
+                ulong layer=entity.Layer?.Handle??0;
+                for(int k=firstEdge;k<data.Edges.Count;k++)
+                    if(data.Edges[k].Length>=60)data.StrokeLayers[data.Edges[k].Id]=layer;
+                if(entity is Solid or Hatch)data.StrokeLayers[id]=layer;
+            }
             if(entity is not Insert && data.Edges.Count>firstEdge && Pattern(entity,blockPattern,layerZeroPattern))
                 for(int k=firstEdge;k<data.Edges.Count;k++)
                     if(data.Edges[k].Length>=300) data.Dashed.Add(data.Edges[k].Id);
@@ -194,7 +201,15 @@ internal sealed partial class Decode(bool captureEquipment=false)
                 other?null:data.Arcs.GetRange(arcStart,data.Arcs.Count-arcStart));
             Occurrence(occurrence);
         }
-        if(leaf) Capture();
+        if(leaf&&blockHandle!=0&&data.Sections.Count==start+1&&data.Edges.Count==begin&&
+           data.Arcs.Count==arcStart&&data.Filled.Count==fillStart&&data.MissingGeometryCount==lossStart&&
+           data.Obstructions.Count==obstructionStart+1&&Result.SamePaint(data.Sections[start],data.Obstructions[obstructionStart]))
+            data.ProfileSymbols[data.Sections[start].Id]=blockHandle;
+        if(leaf)
+        {
+            Capture();
+            if(data.Arcs.Count==arcStart)ProtectCompactSymbol(begin,w);
+        }
         // A small containing block may incorporate motor/bolt subblocks, but
         // never absorb an already peeled island, a room or a fence.
         if(depth==0 || data.Edges.Count-begin<4 || data.Devices.Count!=devices ||

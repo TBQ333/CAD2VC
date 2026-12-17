@@ -90,7 +90,7 @@ internal sealed class Index<T>
 }
 
 internal sealed record Section(V Center,double Width,double Depth,double Yaw,string Shape,string Id,V[]? Outline=null);
-internal sealed record SolidRegion(string Id,V[] Polygon)
+internal sealed record SolidRegion(string Id,V[] Polygon,bool FromCadSolid=false)
 {
     public Box Bounds { get; } = Box.Around(Polygon);
 }

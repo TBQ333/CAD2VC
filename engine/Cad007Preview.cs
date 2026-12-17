@@ -22,11 +22,20 @@ internal sealed partial class Assembly3d
         var obstacles=new Index<SolidRegion>(r.Source.Obstructions,s=>s.Bounds);
         var fences=r.Fences.ToDictionary(f=>f.Id);
         var columnIds=r.Columns.Select(c=>c.Id).ToHashSet(StringComparer.Ordinal);
+        bool OwnMaterial(Body body,SolidRegion region)
+        {
+            if(r.PaintOwner(region) is not {} owner)return false;
+            if(body.OwnerId==owner)return true;
+            // The exact column footprint may abut a wall without cutting it.
+            // Do not extend this contact allowance to unknown solids.
+            return body.Role=="wall_body"&&body.Polygon is {} wall&&
+                !Assembly3dGeometry.Intersects(wall,region.Polygon);
+        }
         foreach(var body in bodies)
         {
             bodiesSeen.Add(body.OwnerId);
             if(obstacles.Query(body.Bounds.Grow(Assembly3dGeometry.Tol)).Any(s=>
-                (!columnIds.Contains(body.OwnerId)||ColumnTouchesObstruction(body,s.Polygon))&&
+                !OwnMaterial(body,s)&&(!columnIds.Contains(body.OwnerId)||ColumnTouchesObstruction(body,s.Polygon))&&
                 (!fences.TryGetValue(body.OwnerId,out var f)||!r.Source.OwnPost(s,f.Edge))))
             {
                 // Conservative even for concave fills, intentionally counting

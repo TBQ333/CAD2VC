@@ -20,6 +20,7 @@ internal sealed partial class Spatial
         var walls=new Index<Result.Wall>(r.Walls,w=>w.Edge.Box);
         var lines=new Index<Seg>(plan.Edges,e=>e.Box);
         HashSet<(string,string)> used=[];
+        foreach(var o in r.Openings)if(o.Peer!=null) {used.Add((o.HostId,o.Peer));used.Add((o.Peer,o.HostId));}
 
         foreach(var w in r.Walls)
         foreach(var (a,u) in new[]{(w.Edge.A,w.Edge.U*(-1)),(w.Edge.B,w.Edge.U)})
