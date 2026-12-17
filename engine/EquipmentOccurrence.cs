@@ -81,10 +81,10 @@ internal sealed record EquipmentPlacement(string Id,string GroupId,string Status
     string Family,bool Mirrored,string SourceId,double Score,double Margin,string Reason,
     double[]? OriginToCenterMm)
 {
-    public object Json()=>new
+    public object Json(DrawingAxes axes)=>new
     {
-        id=Id,groupId=GroupId,status=Status,category=Category,centerMm=Center.XY,
-        yawDeg=Yaw,sizeMm=new[]{Width,Depth,Height},elevationMm=Elevation,
+        id=Id,groupId=GroupId,status=Status,category=Category,centerMm=axes.World(Center).XY,
+        yawDeg=axes.Yaw(Yaw),sizeMm=new[]{Width,Depth,Height},elevationMm=Elevation,
         vcCatalogHint=Status=="VERIFIED"?Catalog:null,blockFamily=Family,mirrored=Mirrored,
         sourceIds=new[]{SourceId},matchScore=Score,matchMargin=Margin,matchReason=Reason,
         catalogOriginToCenterMm=OriginToCenterMm

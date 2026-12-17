@@ -58,8 +58,29 @@ internal sealed partial class Decode(bool captureEquipment=false)
             1=>25.4, 2=>304.8, 4=>1, 5=>10, 6=>1000, 7=>1_000_000, 10=>914.4, 13=>.001, 14=>100, _=>0
         };
         if(mm==0) { data.Miss("UNKNOWN_UNITS"); data.Count=document.Entities.Count(); return data; }
-        Visit(document.Entities,new(default,new(mm,0),new(0,mm)),"M",0);
+        VisitDrawing(document.Entities,new(default,new(mm,0),new(0,mm)));
         return data;
+    }
+
+    // ELLIPSE stores a WCS axis vector. Transform both semiaxes, including
+    // a negative normal and signed insert scales, before deciding whether
+    // it represents a circular quarter sweep in the actual floor plan.
+    static Sweep? CircularLeaf(Ellipse e,Frame w,string id)
+    {
+        if(!Flat(e.Normal)||Math.Abs(e.Center.Z)>Eps||Math.Abs(e.MajorAxisEndPoint.Z)>Eps||
+            !double.IsFinite(e.RadiusRatio)||e.RadiusRatio<=0)return null;
+        var a=e.MajorAxisEndPoint;
+        var u=w.X*a.X+w.Y*a.Y;
+        var v=(w.Y*a.X-w.X*a.Y)*(e.Normal.Z*e.RadiusRatio);
+        double radius=u.Length;
+        if(radius is <350 or >5000||Math.Abs(v.Length-radius)>.01||
+            Math.Abs(u.Unit.Dot(v.Unit))>Eps)return null;
+        double turn=(e.EndParameter-e.StartParameter+Math.Tau)%Math.Tau;
+        if(Math.Abs(turn-Math.PI/2)>=.03)return null;
+        var center=w.Point(e.Center);
+        V Tip(double t)=>center+u*Math.Cos(t)+v*Math.Sin(t);
+        var p=Tip(e.StartParameter);var q=Tip(e.EndParameter);
+        return center.Valid&&p.Valid&&q.Valid?new(center,radius,p,q,id):null;
     }
 
     static bool Flat(XYZ n) => Math.Abs(n.X)<Eps && Math.Abs(n.Y)<Eps && Math.Abs(Math.Abs(n.Z)-1)<Eps;
@@ -70,6 +91,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
         if(depth>24) { data.Miss("DEPTH_LIMIT"); return; }
         int ordinal=0, begin=data.Edges.Count, start=data.Sections.Count;
         int labelStart=data.Labels.Count, arcStart=data.Arcs.Count, fillStart=data.Filled.Count;
+        int curveStart=data.BendArcs.Count;
         int obstructionStart=data.Obstructions.Count, lossStart=data.MissingGeometryCount;
         int counted=data.Count, devices=data.Devices.Count, occurrences=data.DeviceOccurrences.Count;
         var prior=depth>0&&blockHandle!=0?new Dictionary<string,int>(data.InfoCounts):null;
@@ -82,7 +104,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
             string id=path+"/"+entity.Handle.ToString("X")+":"+ordinal++;
             if(Hidden(entity))
             { data.Miss("HIDDEN"); continue; }
-            int firstEdge=data.Edges.Count;
+            int firstEdge=data.Edges.Count,firstArc=data.Arcs.Count,firstBend=data.BendArcs.Count;
             switch(entity)
             {
                 case Insert i:
@@ -134,6 +156,10 @@ internal sealed partial class Decode(bool captureEquipment=false)
                         v.StartWidth==0&&v.EndWidth==0?p.EndWidth:v.EndWidth)).ToArray(),
                         p.IsClosed,0,g,id);
                     break;
+                case Ellipse el when CircularLeaf(el,w,id) is {} circular:
+                    data.Arcs.Add(circular);
+                    data.Info("CIRCULAR_ELLIPSE_SWEEP");
+                    break;
                 case Arc a when Flat(a.Normal)&&Math.Abs(a.Center.Z)<Eps&&w.Similar:
                     if(Math.Abs((a.EndAngle-a.StartAngle+Math.Tau)%Math.Tau-Math.PI/2)<.03)
                     {
@@ -141,7 +167,18 @@ internal sealed partial class Decode(bool captureEquipment=false)
                         V tip(double angle)=>m.Point(a.Center)+m.X*(a.Radius*Math.Cos(angle))+m.Y*(a.Radius*Math.Sin(angle));
                         data.Arcs.Add(new(m.Point(a.Center),w.X.Length*a.Radius,tip(a.StartAngle),tip(a.EndAngle),id));
                     }
-                    else data.Miss("OTHER_ARC");
+                    else
+                    {
+                        double turn=(a.EndAngle-a.StartAngle+Math.Tau)%Math.Tau;
+                        double radius=w.X.Length*a.Radius;
+                        if(radius is >=400 and <=50000&&turn is >=.17 and <=3)
+                        {
+                            var basis=Ocs(w,a.Normal);
+                            V end(double t)=>basis.Point(a.Center)+basis.X*(a.Radius*Math.Cos(t))+basis.Y*(a.Radius*Math.Sin(t));
+                            data.KeepBend(new(basis.Point(a.Center),radius,end(a.StartAngle),end(a.EndAngle),id));
+                        }
+                        data.Miss("OTHER_ARC");
+                    }
                     break;
                 case Circle c when c is not Arc && Flat(c.Normal)&&Math.Abs(c.Center.Z)<Eps&&w.Similar:
                     double d=2*c.Radius*w.X.Length;
@@ -160,6 +197,9 @@ internal sealed partial class Decode(bool captureEquipment=false)
                 ulong layer=entity.Layer?.Handle??0;
                 for(int k=firstEdge;k<data.Edges.Count;k++)
                     if(data.Edges[k].Length>=60)data.StrokeLayers[data.Edges[k].Id]=layer;
+                for(int k=firstArc;k<data.Arcs.Count;k++)
+                    if(data.Arcs[k].Radius>=400)data.StrokeLayers[data.Arcs[k].Id]=layer;
+                for(int k=firstBend;k<data.BendArcs.Count;k++)data.StrokeLayers[data.BendArcs[k].Id]=layer;
                 if(entity is Solid or Hatch)data.StrokeLayers[id]=layer;
             }
             if(entity is not Insert && data.Edges.Count>firstEdge && Pattern(entity,blockPattern,layerZeroPattern))
@@ -184,6 +224,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
                 data.Sections.RemoveRange(start,data.Sections.Count-start);
                 data.Labels.RemoveRange(labelStart,data.Labels.Count-labelStart);
                 data.Arcs.RemoveRange(arcStart,data.Arcs.Count-arcStart);
+                data.BendArcs.RemoveRange(curveStart,data.BendArcs.Count-curveStart);
                 data.DeviceOccurrences.RemoveRange(occurrences,data.DeviceOccurrences.Count-occurrences);
                 data.Devices.RemoveRange(devices,data.Devices.Count-devices);
             }
@@ -249,6 +290,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
         // strokes. Its inner belt label cannot veto a physically separate ring.
         data.Labels.RemoveRange(labelStart,data.Labels.Count-labelStart);
         data.Arcs.RemoveRange(arcStart,data.Arcs.Count-arcStart);
+        data.BendArcs.RemoveRange(curveStart,data.BendArcs.Count-curveStart);
         data.Filled.RemoveRange(fillStart,data.Filled.Count-fillStart);
 
     }
@@ -281,6 +323,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
                 return;
             }
         }
+        int pathStart=data.Edges.Count;
         for(int k=0;k<n;k++)
         {
             var a=vertices[k]; var b=vertices[(k+1)%vertices.Length];
@@ -302,11 +345,18 @@ internal sealed partial class Decode(bool captureEquipment=false)
                         continue;
                     }
                 }
+                if(w.Similar&&width==0&&a.S==0&&a.E==0&&Math.Abs(4*Math.Atan(bulge)) is >=.17 and <=3)
+                {
+                    var center=(a.P+b.P)*.5+chord.Left*((1-bulge*bulge)/(4*bulge));
+                    double radius=center.Distance(a.P);
+                    if(radius is >=400 and <=50000)data.KeepBend(new(center,radius,a.P,b.P,id+":"+k));
+                }
                 data.Miss("BULGE");continue;
             }
             if(Math.Abs(a.S-a.E)>Eps || (!w.Similar&&(width!=0||a.S!=0))) {data.Miss("VARIABLE_WIDTH");continue;}
             Edge(a.P,b.P,id+":"+k,(width!=0?width:a.S)*w.X.Length);
         }
+        if(!closed&&data.Edges.Count-pathStart==n)data.KeepPath(pathStart);
     }
 
     void Text(V pos,string? value,string id)

@@ -7,21 +7,21 @@ internal sealed partial class Assembly3d(Result r)
         V[]? Polygon,Circle? Cylinder,V? Anchor=null)
     {
         public Box Bounds { get; }=Polygon!=null?Box.Around(Polygon):Box.Of(Cylinder!.Center,Cylinder.Center).Grow(Cylinder.Radius);
-        public object Json()
+        public object Json(DrawingAxes axes)
         {
             Dictionary<string,object> row=new()
             {
                 ["id"]=Id,["ownerId"]=OwnerId,["role"]=Role,["status"]=Status,["zMinMm"]=ZMin,["zMaxMm"]=ZMax
             };
-            if(Polygon!=null) row["polygonMm"]=Polygon.Select(p=>p.XY).ToArray();
-            else row["circleMm"]=new{centerMm=Cylinder!.Center.XY,radiusMm=Cylinder.Radius};
-            if(Anchor is { } anchor) row["anchorMm"]=anchor.XY;
+            if(Polygon!=null) row["polygonMm"]=Polygon.Select(p=>axes.World(p).XY).ToArray();
+            else row["circleMm"]=new{centerMm=axes.World(Cylinder!.Center).XY,radiusMm=Cylinder.Radius};
+            if(Anchor is { } anchor) row["anchorMm"]=axes.World(anchor).XY;
             return row;
         }
     }
     internal sealed record Span(string Id,string OwnerId,V A,V B,bool First,bool Last)
     {
-        public object Json()=>new{id=Id,ownerId=OwnerId,startMm=A.XY,endMm=B.XY,keepStartPost=First,keepEndPost=Last};
+        public object Json(DrawingAxes axes)=>new{id=Id,ownerId=OwnerId,startMm=axes.World(A).XY,endMm=axes.World(B).XY,keepStartPost=First,keepEndPost=Last};
     }
 
     readonly List<Body> bodies=[];
@@ -56,6 +56,7 @@ internal sealed partial class Assembly3d(Result r)
         CertifyPreviews();
         ReleasePeriodicColumnOwners();
         ColumnSupportedDoors();
+        AddBends();
         if(r.Source.Review)ReviewEquipment(catalog??new([],"NO_DATABASE"));
         bool Committed(Body a,Body b)=>a.Status=="VERIFIED"&&b.Status=="VERIFIED";
         int committed=clashes.Count(c=>Committed(c.Left,c.Right))+intrusions.Count(c=>Committed(c.Hole,c.Solid));
@@ -63,10 +64,10 @@ internal sealed partial class Assembly3d(Result r)
             version="assembly3d.v1",scope="BLUEPRINT_PARAMETER_ENVELOPES",status=partial?"PARTIAL":"ASSESSED",
             toleranceMm=Assembly3dGeometry.Tol, maxCircularReliefMm=.08, nativeVcMesh="NOT_RUN",
             inputCoverage=!r.Source.HasFatalLoss?"COMPLETE":"PARTIAL",
-            volumes=bodies.Select(b=>b.Json()),fenceSegments=spans.Select(s=>s.Json()),
+            volumes=bodies.Select(b=>b.Json(r.Source.Axes)),fenceSegments=spans.Select(s=>s.Json(r.Source.Axes)),
             clashes=clashes.Select(c=>new{a=c.Left.Id,b=c.Right.Id}),
             apertures=voids.Select(v=>new{ownerId=v.Hole.OwnerId,hostId=v.Host,peerHostId=v.Peer,kind=v.Kind,
-                polygonMm=v.Hole.Polygon!.Select(p=>p.XY),zMinMm=v.Hole.ZMin,zMaxMm=v.Hole.ZMax}),
+                polygonMm=v.Hole.Polygon!.Select(p=>r.Source.Axes.World(p).XY),zMinMm=v.Hole.ZMin,zMaxMm=v.Hole.ZMax}),
             apertureIntrusions=intrusions.Select(i=>new{openingId=i.Hole.OwnerId,bodyId=i.Solid.Id}),
             automatic3dPlacementAllowed=!partial&&committed==0&&bodies.Any(b=>b.Status=="VERIFIED")&&
                 !r.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null),

@@ -97,12 +97,13 @@ internal static class Program
     static object Contract(Result r,string sha,string alias,double ms,Dictionary<string,string> paths,object assembly)
     {
         var p=r.Source;
-        var b=p.Extents;
+        var b=p.DrawingBounds();
+        var axes=p.Axes;
         object OpeningJson(Result.Opening o)
         {
-            var value=new{id=o.Id,hostId=o.HostId,status=o.Status,kind=o.Kind,centerMm=o.Center.XY,
+            var value=new{id=o.Id,hostId=o.HostId,status=o.Status,kind=o.Kind,centerMm=axes.World(o.Center).XY,
                 clearWidthMm=o.Width,grossWidthMm=o.Gross,clearHeightMm=o.Height??p.Dimensions.Door,sillHeightMm=o.Sill,
-                axisMm=o.Axis.XY,peerHostId=o.Peer,postAnchorsMm=o.PostAnchors?.Select(x=>x.XY).ToArray(),functionalSafety="NOT_ASSESSED",sourceIds=o.Sources,
+                axisMm=axes.World(o.Axis).XY,peerHostId=o.Peer,postAnchorsMm=o.PostAnchors?.Select(x=>axes.World(x).XY).ToArray(),functionalSafety="NOT_ASSESSED",sourceIds=o.Sources,
                 assumptionNote=o.Height.HasValue?"planar aperture bound; physical height and safety not assessed":
                     "planar aperture bound; height assumed; 3D clearance and safety not assessed"};
             if(!r.ColumnJambDepth.TryGetValue(o.Id,out var thickness))return value;
@@ -124,20 +125,20 @@ internal static class Program
                 .ToDictionary(id=>id,id=>r.PreviewPlanClear.Contains(id)),
             groups=r.Groups.Select(g=>new{id=g.Id,kind=g.Kind,label=g.Label,status=g.Status,memberCount=g.MemberCount,
                 evidence=g.Evidence,svgSliceRelPath=paths.GetValueOrDefault(g.Id)}),
-            walls=r.Walls.Select(w=>new{id=w.Id,groupId=w.GroupId,status=w.Status,startMm=w.Edge.A.XY,endMm=w.Edge.B.XY,
+            walls=r.Walls.Select(w=>new{id=w.Id,groupId=w.GroupId,status=w.Status,startMm=axes.World(w.Edge.A).XY,endMm=axes.World(w.Edge.B).XY,
                 thicknessMm=w.Edge.Width,heightMm=p.Dimensions.Wall,elevationMm=0,sourceKind=w.SourceKind,sourceIds=w.Sources,
                 assumptionNote=w.SourceKind.StartsWith("single")?"width, height and elevation assumed":"height and elevation assumed"}),
-            columns=r.Columns.Select(c=>new{id=c.Id,groupId=c.GroupId,status=c.Status,centerMm=c.Shape.Center.XY,
-                shape=c.Shape.Shape,widthMm=c.Shape.Width,depthMm=c.Shape.Depth,heightMm=p.Dimensions.Column,yawDeg=c.Shape.Yaw,
+            columns=r.Columns.Select(c=>new{id=c.Id,groupId=c.GroupId,status=c.Status,centerMm=axes.World(c.Shape.Center).XY,
+                shape=c.Shape.Shape,widthMm=c.Shape.Width,depthMm=c.Shape.Depth,heightMm=p.Dimensions.Column,yawDeg=axes.Yaw(c.Shape.Yaw),
                 embeddedInWall=c.Embedded,sourceIds=c.Shape.Id.Split('+'),assumptionNote="height assumed"}),
-            fences=r.Fences.Select(f=>new{id=f.Id,groupId=f.GroupId,status=f.Status,startMm=f.Edge.A.XY,endMm=f.Edge.B.XY,
-                heightMm=p.Dimensions.Fence,keepStartPost=f.First,keepEndPost=f.Last,enclosedIslandId=f.Island,sourceIds=new[]{f.Edge.Id},
+            fences=r.Fences.Select(f=>new{id=f.Id,groupId=f.GroupId,status=f.Status,startMm=axes.World(f.Edge.A).XY,endMm=axes.World(f.Edge.B).XY,
+                heightMm=p.Dimensions.Fence,keepStartPost=f.First,keepEndPost=f.Last,enclosedIslandId=f.Island,sourceIds=f.Survey?.Sources??[f.Edge.Id],
                 assumptionNote="height assumed"}),
             openings=r.Openings.Select(OpeningJson),
-            equipment=r.Equipment.Select(e=>e.Json()),
+            equipment=r.Equipment.Select(e=>e.Json(axes)),
             equipmentReview=r.ReviewFamilies.Select(f=>f.Json()),
             issues=r.Issues.Select(i=>new{id=i.Id,code=i.Code,summary=i.Detail==null?i.Code:i.Code+": "+i.Detail,
-                severity=i.Severity,positionMm=i.Position.XY,groupId=i.GroupId,svgSliceRelPath=paths.GetValueOrDefault(i.Id)})
+                severity=i.Severity,positionMm=axes.World(i.Position).XY,groupId=i.GroupId,svgSliceRelPath=paths.GetValueOrDefault(i.Id)})
         };
     }
 }

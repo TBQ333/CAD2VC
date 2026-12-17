@@ -24,6 +24,55 @@ internal sealed partial class Result
             b.Polygon.All(q=>outline.Any(p=>p.Distance(q)<=tol));
     }
 
+    // A small, isolated paint+outline INSERT from a proven frame family
+    // is measured material even when its spacing cannot prove a column.
+    // A flush side is not a cutter. Retain the original obstruction for
+    // all other purposes, including door, gate and equipment clearance.
+    readonly HashSet<SolidRegion> knownProfiles=new(ReferenceEqualityComparer.Instance);
+
+    public bool FlushProfile(SolidRegion region,V[] wall)
+    {
+        if(!knownProfiles.Contains(region)||Assembly3dGeometry.Intersects(wall,region.Polygon))return false;
+        const double tol=Assembly3dGeometry.Tol;
+        for(int i=0;i<wall.Length;i++)
+        {
+            var a=wall[i];var b=wall[(i+1)%wall.Length];
+            if(a.Distance(b)<=tol)continue;
+            var u=(b-a).Unit;
+            var face=region.Polygon;
+            for(int j=0;j<face.Length;j++)
+            {
+                var p=face[j]-a;var q=face[(j+1)%face.Length]-a;
+                if(Math.Abs(p.Cross(u))>tol||Math.Abs(q.Cross(u))>tol)continue;
+                var lo=Math.Min(p.Dot(u),q.Dot(u));var hi=Math.Max(p.Dot(u),q.Dot(u));
+                if(Math.Min(hi,a.Distance(b))-Math.Max(lo,0)>tol)return true;
+            }
+        }
+        return false;
+    }
+
+    void IndexFramePaint(Index<SolidRegion> paint)
+    {
+        if(Source.ProfileSymbols.Count==0)return;
+        var frames=Groups.Where(g=>g.Kind=="column_grid"&&g.Evidence.Contains("non_collinear_lattice")
+            &&g.Evidence.Contains("occupied_corners")&&g.Evidence.Contains("rack_spacing_veto"))
+            .Select(g=>g.Id).ToHashSet(StringComparer.Ordinal);
+        var proven=Columns.Where(c=>frames.Contains(c.GroupId)).SelectMany(c=>c.Shape.Id.Split('+'))
+            .Select(id=>Source.ProfileSymbols.GetValueOrDefault(id)).Where(h=>h!=0)
+            .GroupBy(h=>h).Where(g=>g.Take(4).Count()==4).Select(g=>g.Key).ToHashSet();
+        if(proven.Count==0)return;
+        int work=0;
+        foreach(var s in Source.Sections)
+        {
+            if(!proven.Contains(Source.ProfileSymbols.GetValueOrDefault(s.Id)))continue;
+            var near=paint.Query(Box.Of(s.Center,s.Center)).Take(65).ToArray();
+            if((work+=near.Length)>500_000){Source.Info("PROFILE_CONTACT_LIMIT");break;}
+            if(near.Length>64)continue;
+            var same=near.Where(b=>b.Id!=s.Id&&SameOccurrence(s.Id,b.Id)&&SamePaint(s,b)).Take(2).ToArray();
+            if(same.Length==1&&!columnPaint.ContainsKey(same[0]))knownProfiles.Add(same[0]);
+        }
+    }
+
     public void BindColumnFills()
     {
         if(Columns.Count==0||Source.HasFatalLoss)return;
@@ -55,5 +104,6 @@ internal sealed partial class Result
             Columns[i]=c with {Shape=c.Shape with {Id=c.Shape.Id+"+"+solid.Id}};
             Source.Info("COLUMN_OUTLINE_FILL_BOUND");
         }
+        IndexFramePaint(paint);
     }
 }

@@ -54,12 +54,65 @@ internal sealed class Index<T>
     readonly Func<T,Box> locate;
     sealed record Node(Box Bounds, int Lo, int Hi, Node? A=null, Node? B=null);
     readonly Node? root;
-    public Index(IEnumerable<T> source, Func<T,Box> locate)
+    public Index(IEnumerable<T> source, Func<T,Box> locate,bool anyOrder=false)
     {
         this.locate=locate;
         items=source.ToArray();
-        root=items.Length>0?Build(0,items.Length):null;
+        if(items.Length==0)return;
+        if(!anyOrder||items.Length<4096)
+        {
+            root=Build(0,items.Length);
+            return;
+        }
+        // Boolean clearance queries can visit a complete set in any
+        // order. Pack by Morton code once instead of sorting the same
+        // half-million short strokes at every level of the tree. Leaves
+        // and branches still use the exact original bounds, including
+        // long strokes crossing many spatial cells.
+        var boxes=new Box[items.Length];
+        Box area=boxes[0]=locate(items[0]);
+        for(int i=1;i<items.Length;i++)
+        {
+            Box b=boxes[i]=locate(items[i]);
+            area=area.Add(b.Min).Add(b.Max);
+        }
+        static uint Spread(double value)
+        {
+            uint k=(uint)Math.Clamp(value,0,65535);
+            k=(k|(k<<8))&0x00ff00ff;
+            k=(k|(k<<4))&0x0f0f0f0f;
+            k=(k|(k<<2))&0x33333333;
+            return (k|(k<<1))&0x55555555;
+        }
+        double x=65535/Math.Max(.001,area.Size.X),y=65535/Math.Max(.001,area.Size.Y);
+        var order=new ulong[items.Length];
+        for(int i=0;i<items.Length;i++)
+        {
+            var p=boxes[i].Mid-area.Min;
+            uint code=Spread(p.X*x)|(Spread(p.Y*y)<<1);
+            order[i]=((ulong)code<<32)|(uint)i;
+        }
+        Array.Sort(order);
+        Node Packed(int lo,int hi)
+        {
+            if(hi-lo<=12)
+            {
+                Box span=boxes[(int)order[lo]];
+                for(int i=lo+1;i<hi;i++)
+                {
+                    Box b=boxes[(int)order[i]];
+                    span=span.Add(b.Min).Add(b.Max);
+                }
+                return new(span,lo,hi);
+            }
+            int mid=(lo+hi)/2;
+            var left=Packed(lo,mid);var right=Packed(mid,hi);
+            return new(left.Bounds.Add(right.Bounds.Min).Add(right.Bounds.Max),lo,hi,left,right);
+        }
+        root=Packed(0,items.Length);
+        permutation=Array.ConvertAll(order,k=>(int)k);
     }
+    readonly int[]? permutation;
     Node Build(int lo, int hi)
     {
         var box=locate(items[lo]);
@@ -83,8 +136,11 @@ internal sealed class Index<T>
         {
             if(!n.Bounds.Touch(search)) continue;
             if(n.A!=null) { stack.Push(n.B!); stack.Push(n.A); continue; }
-            for(int i=n.Lo;i<n.Hi;i++)
+            for(int k=n.Lo;k<n.Hi;k++)
+            {
+                int i=permutation==null?k:permutation[k];
                 if(locate(items[i]).Touch(search)) yield return items[i];
+            }
         }
     }
 }

@@ -33,6 +33,7 @@ class Session:
         self._index_started = False
         self._index_args = ()
         self._preview_after_read = False
+        self._dividers_after_read = False
         self._auto_after_read = False
 
     @property
@@ -106,9 +107,9 @@ class Session:
         return bp
 
     def start(self, input_path, workspace, package_dir, topview_db=None, *,
-              auto=False, preview=False, asset_index="", **engine_options):
+              auto=False, preview=False, with_dividers=False, asset_index="", **engine_options):
         self._ready()
-        require(not (auto and preview), "CONFLICTING_PLACEMENT_MODE")
+        require(not (auto and preview) and (not with_dividers or auto), "CONFLICTING_PLACEMENT_MODE")
         self._accept_source_change()
         self._cancel_index()
         self.engine_ms = self.index_ms = self.index_demand = 0
@@ -117,8 +118,9 @@ class Session:
         self._preview_after_read = bool(preview)
         if self.dimensions is not None:
             engine_options.setdefault("dimensions", self.dimensions)
-        if self.review:
+        if self.review or with_dividers:
             engine_options.setdefault("review", True)
+        self._dividers_after_read = bool(with_dividers)
         job = EngineJob(input_path, workspace, package_dir, topview_db, **engine_options)
         self.blueprint = None
         self._auto_after_read = bool(auto)
@@ -186,13 +188,16 @@ class Session:
         """Only the explicit structure-preview command authorizes default heights."""
         return self._batch(preview=True)
 
-    def _batch(self, group_ids=None, confirm=False, preview=False):
+    def _batch(self, group_ids=None, confirm=False, preview=False, *, divider_ids=()):
         self._ready()
         require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
         if preview:
             self._accept_source_change()
         rows = (self.blueprint.preview_batch() if preview
                 else self.blueprint.batch(group_ids, confirm=confirm))
+        # Two independent permissions, one native transaction and rollback.
+        if divider_ids:
+            rows += self.blueprint.batch(divider_ids, confirm=True)
         self.skipped_assets = {}
         # This runs before begin() and any mutation, on already-authorized
         # geometry. Never catch/retry native failures after the barrier.
@@ -240,11 +245,16 @@ class Session:
         self._hud(self.status_stage, *self.placement.stage_progress)
         return len(rows)
 
-    def place_verified(self):
+    def place_verified(self, *, with_dividers=False):
         self._ready()
         require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
         groups = tuple(g for g,row in self.blueprint.groups.items()
                        if row["status"] == "VERIFIED" and g not in self._placed_groups)
+        if with_dividers:
+            pending = tuple(g for g in self.blueprint.divider_groups() if g not in self._placed_groups)
+            if pending and not groups:
+                return self._batch(pending, confirm=True)
+            return self._batch(groups, divider_ids=pending)
         return self._batch(groups)
 
     def confirm_group(self, group_id):
@@ -255,6 +265,13 @@ class Session:
         require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
         groups = [g for g in self.blueprint.divider_groups() if g not in self._placed_groups]
         require(groups, "NO_PENDING_DIVIDERS")
+        return self._batch(groups, confirm=True)
+
+    def confirm_outlines(self):
+        self._ready()
+        require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
+        groups = [g for g in self.blueprint.outline_groups() if g not in self._placed_groups]
+        require(groups, "NO_PENDING_OUTLINES")
         return self._batch(groups, confirm=True)
 
     def confirm_equipment(self, choices, asset_index=None):
@@ -352,7 +369,10 @@ class Session:
                         self.place_safe_preview()
                         return False
                     if self._auto_after_read:
-                        self.place_verified()
+                        if self._dividers_after_read:
+                            self.place_verified(with_dividers=True)
+                        else:
+                            self.place_verified()
                         return False
                 return True
             except Exception as exc:
@@ -467,6 +487,7 @@ class Session:
             self._stop_ui()
             return
         self._preview_after_read = False
+        self._dividers_after_read = False
         self._auto_after_read = False
         if self.state in ("READING", "CANCELLING") and self._job is not None:
             self._job.cancel()

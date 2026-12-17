@@ -193,6 +193,19 @@ class ReleaseGate(unittest.TestCase):
         with self.assertRaises(ValueError):
             checked_counts(digest,current,"008")
 
+    def test_perimeter_release_requires_new_and_previous_checks(self):
+        from w5_eval import checked_counts
+        data=b"PASS topology=21\nPASS total=68\nPASS cad007=20\nPASS cad008=52\nPASS cad009=679\n"
+        previous=data
+        data+=b"PASS cad010=300\n"
+        digest="f"*64
+        self.assertEqual(checked_counts(digest,data,"010")["cad010SelftestCount"],300)
+        for bad in [previous,data.replace(b"679",b"678"),data.replace(b"300",b"299"),data+b"PASS cad010=300\n"]:
+            with self.assertRaises(ValueError):
+                checked_counts(digest,bad,"010")
+        with self.assertRaises(ValueError):
+            checked_counts(digest,data,"009")
+
     def test_isolated_008_paths_and_missing_wrong_profile_receipt(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(pack,"ROOT",Path(tmp)), \
                 patch.object(pack,"source_cohort",return_value="d"*64):

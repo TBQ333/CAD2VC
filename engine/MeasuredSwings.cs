@@ -14,6 +14,7 @@ internal sealed partial class Spatial
     readonly List<Swing> measuredSwings=[];
     readonly HashSet<string> leafStrokes=new(StringComparer.Ordinal);
     Index<Swing>? swingIndex;
+    Index<Leaf>? leafSymbols;
     static bool Parallel(Seg s,V u)=>Math.Abs(s.U.Cross(u))<.0001;
     void MeasureSwingSymbols()
     {
@@ -42,13 +43,41 @@ internal sealed partial class Spatial
                     if(sides.Count>12)break;
                 }
                 if(sides.Count is <2 or >12)continue;
+                // Two coincident INSERTs may differ by a few floating point
+                // units after rotation. Combine only two complete, matching
+                // leaf symbols in sibling scopes. A loose extra stroke still
+                // vetoes the opening. No material is removed from Clearance.
+                string[] retraced=[];
+                if(sides.Count==4&&Scope(arc.Id).Length>0)
+                {
+                    var scope=Scope(arc.Id);
+                    var local=sides.Where(x=>Scope(x.Line.Id)==scope).ToArray();
+                    var copy=sides.Where(x=>Scope(x.Line.Id)!=scope).ToArray();
+                    const double tiny=.00001;
+                    if(local.Length==2&&copy.Length==2&&Scope(copy[0].Line.Id)==Scope(copy[1].Line.Id)&&
+                        Scope(scope)==Scope(Scope(copy[0].Line.Id))&&local.All(a=>copy.Count(b=>
+                            a.Foot.Distance(b.Foot)<tiny&&a.Tip.Distance(b.Tip)<tiny&&
+                            Surface(a.Line.Id)==Surface(b.Line.Id))==1))
+                    {
+                        var other=arcPoints[0].Query(Box.Of(arc.Center,arc.Center).Grow(tiny)).Take(33).ToArray();
+                        if(other.Length<=32&&other.Any(e=>Scope(e.Id)==Scope(copy[0].Line.Id)&&
+                            e.Center.Distance(arc.Center)<tiny&&Math.Abs(e.Radius-arc.Radius)<tiny&&
+                            e.End1.Distance(arc.End1)<tiny&&e.End2.Distance(arc.End2)<tiny))
+                        {
+                            if(string.CompareOrdinal(scope,Scope(copy[0].Line.Id))>0)continue;
+                            sides=local.ToList();
+                            retraced=copy.Select(e=>e.Line.Id).ToArray();
+                        }
+                    }
+                }
+
                 var fits=(from a in sides where a.Side<0
                     from b in sides where b.Side>0&&Math.Abs(a.Side+b.Side)<1&&
                         Math.Min(a.Tip.Distance(opened),b.Tip.Distance(opened))<3
                     select (a,b)).Take(2).ToArray();
                 if(fits.Length!=1)continue;
                 var (outer,inner)=fits[0];
-                List<string> ids=[outer.Line.Id,inner.Line.Id];
+                List<string> ids=[outer.Line.Id,inner.Line.Id,..retraced];
                 foreach(var (p,q) in new[]{(outer.Foot,inner.Foot),(outer.Tip,inner.Tip)})
                 foreach(var line in lines.Query(Box.Of(p,q).Grow(.05)))
                 {
@@ -60,12 +89,35 @@ internal sealed partial class Spatial
             }
         }
         plan.Info("MEASURED_SWING_LEAF",found.Count);
+        if(plan.Review&&found.Count!=0)
+        {
+            // A complete open leaf and closed reference line are not room
+            // edges. A coincident longer wall remains in the original index.
+            var hinged=new List<Leaf>();
+            foreach(var group in found.GroupBy(e=>e.Arc.Id))
+            {
+                var leaf=group.First();
+                if(group.Count()!=1||leaf.Lines.Length<4)continue;
+                var inner=leaf.Arc.Center*2-leaf.Jamb;
+                var near=lines.Query(Box.Of(inner,inner).Grow(.05)).Take(257).ToArray();
+                if((visits+=near.Length)>2_000_000){plan.Info("LEAF_PROBE_BUDGET");break;}
+                if(near.Length>256)continue;
+                var links=near.Where(e=>Scope(e.Id)==Scope(leaf.Arc.Id)&&
+                    (e.A.Distance(inner)<.05&&e.B.Distance(leaf.Closed)<.05||
+                     e.B.Distance(inner)<.05&&e.A.Distance(leaf.Closed)<.05)).ToArray();
+                if(links.Length!=1)continue;
+                var complete=leaf with {Lines=[..leaf.Lines,links[0].Id]};
+                hinged.Add(complete);
+                leafStrokes.UnionWith(complete.Lines);
+            }
+            if(hinged.Count!=0)leafSymbols=new(hinged,e=>Box.Of(e.Arc.Center,e.Arc.Center));
+        }
         var tips=new Index<Leaf>(found,e=>Box.Of(e.Closed,e.Closed));
         Seg? Jamb(V p,V u)
         {
             var matches=lines.Query(Box.Of(p,p).Grow(2)).Take(513).ToArray();
             if(matches.Length>512)return null;
-            var hit=matches.Where(e=>e.Length is >=70 and <=550&&e.Mid.Distance(p)<=1&&
+            var hit=matches.Where(e=>e.Length is >=69.9999 and <=550.0001&&e.Mid.Distance(p)<=1&&
                 Math.Abs(e.U.Dot(u))<.0001).OrderBy(e=>e.Mid.Distance(p)).ThenBy(e=>e.Id,StringComparer.Ordinal).ToArray();
             return hit.Length==0||hit.Any(e=>Math.Abs(e.Length-hit[0].Length)>1)?null:hit[0];
         }
@@ -76,7 +128,8 @@ internal sealed partial class Spatial
             var mates=tips.Query(Box.Of(leaf.Closed,leaf.Closed).Grow(2)).Take(65).ToArray();
             if(mates.Length>64)continue;
             var twins=mates.Where(m=>m.Arc.Id!=leaf.Arc.Id&&m.Across.Dot(leaf.Across)<-.99999&&
-                m.Open.Dot(leaf.Open)>.99999&&leaf.Closed.Distance(m.Closed)<2).ToArray();
+                m.Open.Dot(leaf.Open)>.99999&&leaf.Closed.Distance(m.Closed)<2)
+                .DistinctBy(m=>(m.Arc.Center,m.Arc.Radius,m.Jamb,m.Closed,m.Open)).ToArray();
             if(twins.Length>1||twins.Length==1&&used.Contains(twins[0].Arc.Id))continue;
             var mate=twins.SingleOrDefault();
             V u=leaf.Across;
@@ -92,7 +145,10 @@ internal sealed partial class Spatial
             // Keep the original clearance stream intact for every other
             // query, including this door's jambs and adjacent equipment.
             if(Physical.Blocked(span.A,span.U,0,span.Length,span.Width*.5,owned))
-            {plan.Info("MEASURED_SWING_OBSTRUCTED");continue;}
+            {
+                obstructedSymbols.Add(new(span,first,second,leaves));
+                plan.Info("MEASURED_SWING_OBSTRUCTED");continue;
+            }
             measuredSwings.Add(new(span,first,second,leaves));
             foreach(var l in leaves)used.Add(l.Arc.Id);
             leafStrokes.UnionWith(owned);
@@ -130,6 +186,35 @@ internal sealed partial class Spatial
         return false;
     }
 
+    // A short return can terminate at the open side of a tee. Its
+    // supporting partition has a continuous back skin and either two
+    // matching side rails or a single side plus a complete outer return.
+    readonly Dictionary<string,string> shortJambStyle=new(StringComparer.Ordinal);
+    bool BacksReveal(Index<Seg> strokes,Seg jamb,V u,Seg a,Seg b,double length)
+    {
+        double w=jamb.Length;
+        V at=jamb.Mid+u*length;
+        var close=strokes.Query(Box.Of(at,at).Grow(w*1.6)).Take(257).ToArray();
+        if(close.Length>256)return false;
+        var sides=close.Where(s=>Math.Abs(s.U.Dot(u))<.00001&&SameDiscipline(jamb.Id,s.Id)).ToArray();
+        bool Covers(V p)=>Covered(sides,p,u.Left,w);
+        if(Covers(at))return true;
+        if(!facadeModes.ContainsKey(new(Scope(jamb.Id),(int)Math.Round(w)))||
+           Scope(a.Id)!=Scope(jamb.Id)||Scope(b.Id)!=Scope(jamb.Id))return false;
+        bool spine=Covers(at+u*w);
+        int rails=0;
+        foreach(int sign in new[]{1,-1})
+        {
+            var n=u.Left*sign;
+            var tip=at+n*(w*.5);
+            bool Rail(V t)=>sides.Any(e=>e.Dist(t)<.05&&e.Dist(t+n*w)<.05);
+            if(Rail(tip)&&(spine||Rail(tip+u*w))){rails++;continue;}
+            // The back skin can be split at the centre line of the tee.
+            if(!Covered(close.Where(q=>SameDiscipline(jamb.Id,q.Id)),tip+u*(w*.5),u,w))return false;
+        }
+        return rails>0;
+    }
+
     // Recover both skins heading away from a measured jamb. Stop at their
     // shared support. A short return needs the same evidence as a long wall.
     void RecoverJambWalls(Dictionary<string,List<Result.Wall>> groups,Func<Seg,bool> veto)
@@ -152,9 +237,26 @@ internal sealed partial class Spatial
             }
             if(Face(jamb.A) is not {} left||Face(jamb.B) is not {} right||left.Id==right.Id)continue;
             double length=Math.Min(left.Length,right.Length);
-            if(length<Math.Max(60,jamb.Length*.35))continue;
+            if(length<Math.Max(60,jamb.Length*.35))
+            {
+                // Keep a measured short reveal only where it backs onto
+                // the full face of a perpendicular partition.
+                if(length<Math.Max(40,jamb.Length*.2)-.01||
+                    !BacksReveal(strokes,jamb,u,left,right,length))continue;
+            }
             Seg edge=new(jamb.Mid,jamb.Mid+u*length,left.Id+"+"+right.Id,jamb.Length);
-            if(veto(edge)||CoversSwing(edge))continue;
+            if(CoversSwing(edge)||BlocksPassage(edge))continue;
+            if(veto(edge))
+            {
+                // In dense drafting the jamb and the returning wall itself
+                // can form a density cluster. Override that proxy only, and
+                // only for a fully measured, backed short reveal.
+                if(length>=Math.Max(60,jamb.Length*.35)||!facadeModes.ContainsKey(ModeOf(door)))continue;
+                var box=edge.Box.Grow(edge.Width*.5+30);var skin=Outline(edge);
+                if(words.Query(box).Any(t=>t.Mark||t.Safety||t.Transport||t.Opening!=null)||
+                   rooms.Any(f=>f.kind=="forbidden"&&f.face.Inside(edge.Mid))||
+                   plan.Devices.Any(b=>b.Touch(box)&&Assembly3dGeometry.Intersects(skin,islandHull.GetValueOrDefault(b)??Hull.Corners(b))))continue;
+            }
             var interior=strokes.Query(edge.Box.Grow(jamb.Length*.5+.05)).Take(4097).ToArray();
             if(interior.Length>4096)continue;
             // Multiple glazing tracks continuing inside this band do not
@@ -179,6 +281,11 @@ internal sealed partial class Spatial
                    !widths.Contains((int)Math.Round(jamb.Length))||!SameDiscipline(jamb.Id,left.Id)||
                    !SameDiscipline(jamb.Id,right.Id)||words.Query(edge.Box.Grow(edge.Width)).Any(l=>l.Opening!=null))continue;
                 plan.Info("JAMB_MULTILAYER_PARTITION");
+            }
+            if(length<Math.Max(60,jamb.Length*.35))
+            {
+                shortJambStyle[edge.Id]=jamb.Id;
+                measuredRuns.Add(edge.Id);
             }
             string key="jamb:"+jamb.Id;
             groups[key]=[new("","",edge,"medial_axis_double",[left.Id,right.Id])];

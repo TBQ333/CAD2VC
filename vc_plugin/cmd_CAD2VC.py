@@ -214,6 +214,7 @@ class Panel:
         self._review_bp = None
         self._committed, self._mapping, self._families, self._dividers, self._queue = {}, {}, {}, {}, []
         self._view_token = object()
+        self._divider_walls, self._outlines = set(), {}
         self._overview_bp = self._preview_bp = self._framed_bp = None
         self._overview_key = self._overview_text = None
         self._overview_facts = {}, 0, None
@@ -262,6 +263,7 @@ class Panel:
         for text, action in (
                 ("分析图纸（只读）", lambda:self.scan(False)),
                 ("一键安全布置", self.auto),
+                ("一键布置＋确认全部开口隔栏", lambda: self.scan(True, with_dividers=True)),
                 ("一键布置全部安全预览结构（墙+柱+围栏）", lambda: self.scan(False, preview=True)),
                 ("总览已摆模型", self._frame),
                 ("下一组", lambda:self._focus(1)),
@@ -271,6 +273,7 @@ class Panel:
                 ("确认设备方案（R 反向）", self._review_choices),
                 ("确认本组结构或隔栏", lambda:self.session.confirm_group(self.value("group").upper())),
                 ("批量确认全部开口隔栏", self.session.confirm_dividers),
+                ("确认外侧双线和独立折墙为墙", self.session.confirm_outlines),
                 ("记住已摆设备的选型", self._save_choices),
                 ("撤销当前组", lambda:self.session.undo_group(self.value("group").upper())),
                 ("导航所填问题", lambda:self.session.pick_issue(self.value("issue"))),
@@ -348,6 +351,7 @@ class Panel:
             "GROUP_ALREADY_PLACED": "本组已摆放，改选前请先撤销本组",
             "NO_SLICE": "此编号没有局部图，请用可复核的组或问题号",
             "NO_PENDING_DIVIDERS": "没有可确认的未摆工位隔栏",
+            "NO_PENDING_OUTLINES": "没有待确认的外侧双线或独立折墙",
             "DIMENSION_FORMAT": "请分别填入 4 个和 2 个整数，用逗号分开，单位 mm",
             "DIMENSION_RANGE": "尺寸超出有效范围，请检查毫米数值",
             "DOOR_ABOVE_WALL": "门洞默认净高不能超过墙高",
@@ -471,7 +475,7 @@ class Panel:
         for i in range(1,4):
             self._set("model"+str(i), "")
         if not self._queue:
-            self._set("review", "当前无可确认的设备或隔栏")
+            self._set("review", "暂无待确认的设备、隔栏或外墙")
             return
         gid = self.value("group").upper()
         index = self._queue.index(gid) if gid in self._queue else 0
@@ -490,8 +494,12 @@ class Panel:
                 text += " · 已存 " + _reused({gid:f}, self._mapping)[gid]
             for n, m in enumerate(f["options"], 1):
                 self._set("model"+str(n), m["name"])
+        elif gid in self._outlines:
+            text = "{} · {}，请核对用途与门前开口".format(gid, self._outlines[gid][0])
+        elif gid in self._divider_walls:
+            text = "{} · 工位隔板 {} 段，采用墙高，请核对过料口".format(gid, self._dividers[gid])
         else:
-            text = "{} · 开口隔栏 {} 段，先核对物流缺口".format(gid, self._dividers[gid])
+            text = "{} · 开口隔栏 {} 段，采用栏高，请核对输送线".format(gid, self._dividers[gid])
         self._set("review", text)
         self._shown_group = gid
 
@@ -531,7 +539,9 @@ class Panel:
         self._families = bp.review_families if bp else {}
         groups = bp.groups if bp else {}
         self._dividers = {g:groups[g]["memberCount"] for g in bp.divider_groups()} if bp else {}
-        self._queue = [*self._families, *self._dividers]
+        self._divider_walls = {g for g in self._dividers if groups[g]["kind"] == "wall_partition"}
+        self._outlines = {g:(groups[g]["label"], groups[g]["memberCount"]) for g in bp.outline_groups()} if bp else {}
+        self._queue = [*self._families, *self._dividers, *self._outlines]
         self._set("group", self._queue[0] if self._queue else "")
         self._set("option", "")
         self._set("issue", "")
@@ -553,17 +563,19 @@ class Panel:
         self._red_count = len(red)
         self._focus()
 
-    def scan(self, auto, *, preview=False):
+    def scan(self, auto, *, preview=False, with_dividers=False):
         drawing = self.value("drawing")
         if not drawing:
             raise self._err("SELECT_DWG_OR_DXF")
         home = self._workspace()
         if self.session.state not in ("READING", "PLACING", "CANCELLING", "INDEXING"):
             self._log = _RunLog(home / "last_run.log", self._safe)
-            self._record("CLICK_PREVIEW" if preview else ("CLICK_AUTO" if auto else "CLICK_ANALYSE"))
+            self._record("CLICK_AUTO_DIVIDERS" if with_dividers else
+                         ("CLICK_PREVIEW" if preview else ("CLICK_AUTO" if auto else "CLICK_ANALYSE")))
         self.session.dimensions = self._profile()
+        options = {"with_dividers": True} if with_dividers else {}
         self.session.start(drawing, home, self.root, self.value("topview") or None,
-                           auto=auto, preview=preview, asset_index=self.value("assets"))
+                           auto=auto, preview=preview, asset_index=self.value("assets"), **options)
 
     def auto(self):
         # A path string is not an identity. Even a previously analysed file
@@ -603,23 +615,37 @@ class Panel:
         message = self._safe_code(s.error) if s.error else "请核对托管对象"
         self._notice("失败 · " + code + " · " + message)
 
+    def _boundary_counts(self, counts, groups):
+        # The ledger counts unique owners, including each wall-like divider
+        # in wall_body. Reclassify only those in committed divider groups.
+        panels = rails = 0
+        walls = getattr(self, "_divider_walls", ())
+        for gid, n in getattr(self, "_dividers", {}).items():
+            if gid in groups:
+                if gid in walls:
+                    panels += n
+                else:
+                    rails += n
+        return (max(0, counts.get("wall_body", 0) - panels),
+                max(0, counts.get("fence_panel", 0) - rails), panels + rails)
+
     def _compact_summary(self, bp, managed):
         if managed is None:
             for k in ("structure","barriers","models","queue"):
                 self._set(k, "暂无法核验本会话")
             return
         counts,groups,_ = managed
-        dividers = sum(n for g,n in self._dividers.items() if g in groups)
+        walls, closed, dividers = self._boundary_counts(counts, groups)
         self._set("structure","墙 {}   柱 {}   门洞 {}".format(
-            counts.get("wall_body",0), counts.get("column",0), counts.get("opening",0)))
-        self._set("barriers","围栏 {}   开口隔栏 {} 段".format(
-            max(0,counts.get("fence_panel",0)-dividers), dividers))
+            walls, counts.get("column",0), counts.get("opening",0)))
+        self._set("barriers","围栏 {}   开口隔栏 {} 段".format(closed, dividers))
         self._set("models","精确 {}   相似 B {}   占位 C {}".format(
             counts.get("equipment",0), counts.get("equipment_similar",0), counts.get("equipment_proxy",0)))
         pending = sum(f["eligible"] for g,f in self._families.items() if g not in groups)
         remaining = sum(n for g,n in self._dividers.items() if g not in groups)
-        self._set("queue","设备 {}   隔栏 {}   红灯 {}".format(
-            pending, remaining, getattr(self,"_red_count",0)) if bp is not None else "")
+        outline = sum(n for g,(_,n) in self._outlines.items() if g not in groups)
+        self._set("queue","设备 {}  隔栏 {}  外线 {}  红灯 {}".format(
+            pending, remaining, outline, getattr(self,"_red_count",0)) if bp is not None else "")
 
     def _overview(self, bp, placed):
         # Committed native transactions, never analysed envelopes. Cache
@@ -646,10 +672,9 @@ class Panel:
             self._overview_bp = bp
         key = bp, placed is not None, tuple(sorted(counts.items())), groups, bodies, len(self.session.skipped_assets)
         if self._overview_key != key:
-            dividers = sum(n for g,n in getattr(self,"_dividers",{}).items() if g in groups)
-            closed = max(0,counts.get("fence_panel", 0) - dividers)
+            walls, closed, dividers = self._boundary_counts(counts, groups)
             text = "已布置：墙 {} / 柱 {} / 围栏 {} / 门洞 {} / 设备 {}（本会话已提交）".format(
-                counts.get("wall_body", 0), counts.get("column", 0), closed,
+                walls, counts.get("column", 0), closed,
                 counts.get("opening", 0), sum(counts.get(k,0) for k in ("equipment","equipment_similar","equipment_proxy")))
             if dividers:
                 text += " · 开口隔栏 {} 段".format(dividers)

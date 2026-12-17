@@ -20,7 +20,9 @@ internal sealed partial class Spatial
             .Where(k=>k!=0).ToHashSet();
         var used=r.Columns.SelectMany(c=>c.Shape.Id.Split('+')).ToHashSet();
         var walls=new Index<Result.Wall>(r.Walls.Where(w=>w.SourceKind=="medial_axis_double"&&
-            w.Edge.Length>=1000&&w.Sources.Any(SupportedStyle)),w=>w.Edge.Box.Grow(w.Edge.Width*.5));
+            w.Sources.Any(SupportedStyle)),w=>w.Edge.Box.Grow(w.Edge.Width*.5));
+        var families=confirmedStations.SelectMany(s=>s.Id.Split('+')).Select(id=>plan.ProfileSymbols.GetValueOrDefault(id))
+            .Where(id=>id!=0).GroupBy(id=>id).Where(g=>g.Count()>=4).Select(g=>g.Key).ToHashSet();
         var sections=plan.Sections.Where(s=>s.Shape=="rect"&&s.Width>=300&&s.Depth>=300&&
             proven.Contains(plan.ProfileSymbols.GetValueOrDefault(s.Id))).ToArray();
         var neighbors=new Index<Section>(sections,s=>Box.Of(s.Center,s.Center));
@@ -30,15 +32,140 @@ internal sealed partial class Spatial
             if(neighbors.Query(Box.Of(s.Center,s.Center).Grow(3000)).Any(q=>q.Id!=s.Id&&
                 s.Center.Distance(q.Center)<3000&&ScaledFamily(q,s)))continue;
             var p=Assembly3dGeometry.BoxPoly(s.Center,V.Polar(s.Yaw*Math.PI/180),s.Width,s.Depth);
-            var wall=walls.Query(Box.Around(p)).FirstOrDefault(w=>
+            var nearby=walls.Query(Box.Around(p).Grow(Assembly3dGeometry.Tol)).Take(257).ToArray();
+            if(nearby.Length>256)continue;
+            var wall=nearby.FirstOrDefault(w=>w.Edge.Length>=1000&&
                 w.Edge.Dist(s.Center)<=Math.Max(s.Width,s.Depth)*.5+w.Edge.Width*.5&&
                 Assembly3dGeometry.Intersects(p,Assembly3dGeometry.Rect(w.Edge.A,w.Edge.B,w.Edge.Width)));
+            if(wall==null&&families.Contains(plan.ProfileSymbols.GetValueOrDefault(s.Id)))
+            {
+                wall=nearby.FirstOrDefault(w=>w.Edge.Length>=1000&&FlushBearing(s,w.Edge,nearby));
+                if(wall!=null)plan.Info("FLUSH_FACE_BEARING");
+            }
             if(wall==null)continue;
             string group=r.GroupId;
             r.Columns.Add(new($"C{r.Columns.Count+1}",group,s,Embedded:true));
             r.Groups.Add(new(group,"column_grid","墙端同族实测柱",1,["frame_symbol","measured_abutment",wall.Id],s.Center));
             used.Add(s.Id);
             plan.Info("PERIMETER_COLUMN_SUPPORT");
+        }
+    }
+
+    // A recurring filled frame profile may stop exactly on a long skin.
+    // Accept a flush bearing only when the whole side is supported and
+    // a second, perpendicular pair continues inside this measured section.
+    static bool FlushBearing(Section s,Seg host,IReadOnlyList<Result.Wall> ends)
+    {
+        const double tol=Assembly3dGeometry.Tol;
+        var u=host.U;
+        var axis=V.Polar(s.Yaw*Math.PI/180);
+        if(Math.Min(Math.Abs(axis.Dot(u)),Math.Abs(axis.Cross(u)))>1e-6)return false;
+        double along=Math.Abs(axis.Dot(u))>.99?s.Width:s.Depth;
+        double depth=Math.Abs(axis.Dot(u))>.99?s.Depth:s.Width;
+        double d=(s.Center-host.A).Dot(u.Left),x=(s.Center-host.A).Dot(u);
+        if(x<along*.5-tol||x>host.Length-along*.5+tol||
+            Math.Abs(Math.Abs(d)-(depth+host.Width)*.5)>tol)return false;
+        var normal=u.Left*Math.Sign(d);
+        var support=s.Center-normal*(depth*.5);
+        foreach(var w in ends)
+        {
+            var e=w.Edge;
+            if(Math.Abs(e.U.Dot(u))>1e-6||e.Length<depth*.25||e.Length>depth+tol)continue;
+            var tip=e.U.Dot(normal)>0?e.A:e.B;
+            if(Math.Abs((tip-support).Dot(normal))<=tol&&
+                Math.Abs((tip-support).Dot(u))+e.Width*.5<=along*.5+tol)return true;
+        }
+        return false;
+    }
+
+    // A freestanding return can interrupt an otherwise continuous pair
+    // of measured faces. Require an independent outline and an exact
+    // rectangular insert at the same place, plus both full-width ends.
+    void OpposedReturns()
+    {
+        if(r.Walls.Count<2||architecturalScopes.Count==0)return;
+        const double tol=Assembly3dGeometry.Tol;
+        var outlines=plan.Sections.Where(s=>s.Shape=="rect"&&s.Width is >=250 and <=1200&&
+            s.Depth is >=250 and <=1200&&Math.Max(s.Width,s.Depth)<1.5*Math.Min(s.Width,s.Depth)).ToArray();
+        var locations=new Index<Section>(outlines,s=>new(s.Center,s.Center));
+        var occupied=new Index<Result.Column>(r.Columns,c=>ColumnMaterialBounds(c.Shape));
+        var walls=new Index<Result.Wall>(r.Walls.Where(w=>w.SourceKind=="medial_axis_double"&&
+            w.Edge.Length>=1000&&w.Sources.Length>=2&&w.Sources.All(SupportedStyle)),w=>w.Edge.Box.Grow(w.Edge.Width*.5));
+        var devices=new Index<Box>(plan.Devices,b=>b);
+        var witnessed=new List<(Section Shape,V Exit,double Length,string A,string B)>();
+        var single=new List<(Section Shape,V Exit,double Length,string A)>();
+        int visits=0;
+        foreach(var traced in outlines)
+        {
+            var ids=traced.Id.Split('+');
+            if(ids.Length!=4||ids.Any(id=>competingSymbols.Contains(id)||ambiguousIds.Contains(id)||
+                !SameDiscipline(ids[0],id))||!architecturalScopes.Contains(Scope(ids[0])))continue;
+            var near=locations.Query(Box.Of(traced.Center,traced.Center).Grow(tol)).Take(3).ToArray();
+            if(near.Length!=2)continue;
+            var symbol=near.FirstOrDefault(p=>p!=traced);
+            if(symbol==null||symbol.Id.Contains('+')||Scope(Scope(symbol.Id))!=Scope(ids[0])||
+                symbol.Center.Distance(traced.Center)>tol)continue;
+            V[] Corners(Section s)=>Assembly3dGeometry.BoxPoly(s.Center,V.Polar(s.Yaw*Math.PI/180),s.Width,s.Depth);
+            var poly=Corners(traced);
+            if(!Corners(symbol).All(p=>poly.Any(q=>p.Distance(q)<=tol)))continue;
+            var box=Box.Around(poly);
+            if(occupied.Query(box).Any()||devices.Query(box).Any()||
+                words.Query(box.Grow(300)).Any(l=>l.Mark||l.Transport||l.Safety||l.Opening!=null))continue;
+            var contacts=new List<(Result.Wall Wall,V Point,V Exit)>();
+            foreach(var w in walls.Query(box.Grow(tol)))
+            {
+                if(++visits>100000){plan.Info("OPPOSED_RETURN_LIMIT");return;}
+                var e=w.Edge;
+                if(!w.Sources.All(id=>SameDiscipline(ids[0],id)))continue;
+                var axis=V.Polar(traced.Yaw*Math.PI/180);
+                if(Math.Min(Math.Abs(axis.Dot(e.U)),Math.Abs(axis.Cross(e.U)))>1e-6)continue;
+                double depth=Math.Abs(axis.Dot(e.U))>.99?traced.Width:traced.Depth;
+                double face=Math.Abs(axis.Dot(e.U))>.99?traced.Depth:traced.Width;
+                foreach(var (at,exit) in new[]{(e.A,e.U),(e.B,e.U*(-1))})
+                {
+                    var delta=at-traced.Center;
+                    if(Math.Abs(delta.Dot(exit)-depth/2)<=tol&&Math.Abs(delta.Cross(exit))+e.Width/2<=face/2+tol)
+                        contacts.Add((w,at,exit));
+                }
+            }
+            var shape=traced with {Id=traced.Id+"+"+symbol.Id};
+            if(contacts.Count==1)
+            {
+                var endpoint=contacts[0];
+                single.Add((shape,endpoint.Exit,endpoint.Wall.Edge.Length,endpoint.Wall.Id));
+                continue;
+            }
+            if(contacts.Count!=2)continue;
+            var a=contacts[0];var b=contacts[1];
+            if(a.Exit.Dot(b.Exit)>-.999999||Math.Abs((a.Point-b.Point).Cross(a.Exit))>tol||
+                Math.Abs(a.Wall.Edge.Width-b.Wall.Edge.Width)>tol)continue;
+            witnessed.Add((shape,a.Exit,a.Wall.Edge.Length,a.Wall.Id,b.Wall.Id));
+            witnessed.Add((shape,b.Exit,b.Wall.Edge.Length,b.Wall.Id,a.Wall.Id));
+        }
+        if(witnessed.Count==0)return;
+        void Record(Section shape,string kind,string a,string b)
+        {
+            if(r.Groups.Count>=8192||r.Columns.Count>=50000)return;
+            var gid=r.GroupId;
+            r.Columns.Add(new($"C{r.Columns.Count+1}",gid,shape,Embedded:true));
+            r.Groups.Add(new(gid,"column_grid","墙端实测方柱",1,
+                [kind,"coincident_sections",a,b],shape.Center));
+            plan.Info(kind=="opposed_wall_ends"?"OPPOSED_WALL_SUPPORT":"ALIGNED_TERMINAL_SUPPORT");
+        }
+        foreach(var g in witnessed.DistinctBy(t=>t.Shape))
+            Record(g.Shape,"opposed_wall_ends",g.A,g.B);
+        // A terminal support needs both direct outlines too. Alignment
+        // alone never populates the unused positions of a row.
+        foreach(var s in single)
+        foreach(var t in witnessed)
+        {
+            if(++visits>100000){plan.Info("OPPOSED_RETURN_LIMIT");return;}
+            var offset=s.Shape.Center-t.Shape.Center;
+            if(s.Exit.Dot(t.Exit)<.99999999||Math.Abs(offset.Dot(s.Exit))>tol||
+                Math.Abs(t.Length-s.Length)>tol||offset.Length<s.Shape.Width*2||
+                !SameFamily(s.Shape,t.Shape)||!SameDiscipline(s.Shape.Id.Split('+')[0],t.Shape.Id.Split('+')[0]))continue;
+            Record(s.Shape,"aligned_wall_terminal",s.A,t.A);
+            break;
         }
     }
 

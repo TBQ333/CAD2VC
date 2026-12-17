@@ -18,7 +18,9 @@ internal sealed partial class Result(Plan plan)
         string Status=Preview);
     public sealed record Wall(string Id,string GroupId,Seg Edge,string SourceKind,string[] Sources,string Status=Preview);
     public sealed record Column(string Id,string GroupId,Section Shape,string Status=Preview,bool Embedded=false);
-    public sealed record Fence(string Id,string GroupId,Seg Edge,bool First,bool Last,string Island,string Status=Preview);
+    public sealed record RailSurvey(V[] Stations,string[] Sources);
+    public sealed record Fence(string Id,string GroupId,Seg Edge,bool First,bool Last,string? Island,string Status=Preview,
+        RailSurvey? Survey=null);
     public sealed record Opening(string Id,string HostId,string Kind,V Center,double Width,string[] Sources,string Status=Preview,double Gross=0,double Sill=0,double? Height=null,V Axis=default,string? Peer=null,V[]? PostAnchors=null);
     public sealed record Issue(string Id,string Code,V Position,string? GroupId,string Severity,string? Detail);
     public void Warn(string code,V point,string? group=null,string severity="RED",string? detail=null)
@@ -42,6 +44,7 @@ internal sealed partial class Spatial(Plan plan)
     readonly HashSet<string> muted=[];
     readonly List<Section> posts=[];
     readonly List<Box> islands=[];
+    readonly HashSet<string> textureStrokes=new(StringComparer.Ordinal);
     readonly Dictionary<Box,V[]> islandHull=new(plan.DeviceFootprints);
     readonly List<Seg> bridges=[];
     readonly HashSet<string> structural=[];
@@ -65,9 +68,11 @@ internal sealed partial class Spatial(Plan plan)
         plan.Info("DENSE_STROKE",muted.Count-before);
         MeasureSwingSymbols();
         LearnPartitions();
+        LearnPassages();
         RoomsAndFences();
         Walls();
         AttachPerimeterSymbols();
+        OpposedReturns();
         EmbeddedColumns();
         r.BindColumnFills();
         ResolveRightAngles();
@@ -75,6 +80,12 @@ internal sealed partial class Spatial(Plan plan)
         Gaps();
         Promote();
         CloseMeasuredJunctions();
+        RestoreSlidingReturns();
+        OfferSetbacks();
+        OfferReturns();
+        ReviewBoltedRails();
+        OfferPairedBays();
+        ProposeBends();
         return r;
     }
 
@@ -209,7 +220,7 @@ internal sealed partial class Spatial(Plan plan)
             }
             islands.Add(box);
             islandHull[box]=Hull.Of(component.SelectMany(e=>new[]{e.A,e.B}));
-            foreach(var s in component) muted.Add(s.Id);
+            foreach(var s in component)if(muted.Add(s.Id)&&s.Length>=39.9999)textureStrokes.Add(s.Id);
         }
     }
 }

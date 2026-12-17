@@ -217,9 +217,9 @@ def package_member_paths(payload):
 
 def out_dir(label,kind,profile="006"):
     must(bool(re.fullmatch(r"[A-Za-z0-9_-]{1,32}",label)),"invalid release label")
-    must(profile in ("006","007","008","009") and kind in ("stage","qa","backup"),"invalid release lane")
+    must(profile in ("006","007","008","009","010") and kind in ("stage","qa","backup"),"invalid release lane")
     output=checked_local(ROOT/"benchmarks"/"out",True)
-    if profile in ("007","008","009") and kind=="backup":
+    if profile in ("007","008","009","010") and kind=="backup":
         return output/f"cad2vc-{profile}-backup"
     return output/(f"cad2vc-{profile}-{kind}-{label}")
 
@@ -280,13 +280,15 @@ W5_ENGINE="01ccf386620ede4d66dbb507a644abd3a081988b4dec0c3abd74c7a811e7086e"
 
 
 def expected_counts(engine_sha,profile="006"):
-    if profile in ("007","008","009"):
+    if profile in ("007","008","009","010"):
         must(engine_sha!=W5_ENGINE,"Wave 5 engine cannot validate CAD2VC-"+profile)
         gate={"engineSelftestCount":68,"topologySelftestCount":21,"cad007SelftestCount":20}
-        if profile in ("008","009"):
+        if profile in ("008","009","010"):
             gate["cad008SelftestCount"]=52
-        if profile=="009":
+        if profile in ("009","010"):
             gate["cad009SelftestCount"]=679
+        if profile=="010":
+            gate["cad010SelftestCount"]=300
         return gate
     must(profile=="006","invalid release profile")
     return {"engineSelftestCount":63,"topologySelftestCount":0} if engine_sha==W5_ENGINE else {
@@ -434,7 +436,7 @@ def verify_native(qa,args,static,engine_sha,cohort):
     # The independent reviewer supplies these pins. Neither a file adjacent
     # to the candidate nor a successful headless report is native evidence.
     profile=getattr(args,"release_profile","008")
-    must(profile in ("008","009"),"wrong native profile")
+    must(profile in ("008","009","010"),"wrong native profile")
     tested_commit=args.tested_commit.lower()
     tested_tree=args.tested_tree.lower()
     must(all(re.fullmatch(r"[a-f0-9]{40}",item) for item in (tested_commit,tested_tree)),
@@ -467,7 +469,7 @@ def verify_native(qa,args,static,engine_sha,cohort):
     for name,case in cases.items():
         must(type(case) is dict and set(case)=={"inputSha256","outcome","geometryVerified",
              "placed","timingsMs","assetIndex","clear","physical","equipmentOutcome","localEvidenceSha256"} | \
-             ({"representations"} if profile=="009" else set()) and
+             ({"representations"} if profile in ("009","010") else set()) and
              case["outcome"]=="PASS" and case["geometryVerified"] is True,"native case did not pass geometry")
         source=sha_value(case["inputSha256"])
         must(source==(expected_real if name=="authorizedReal" else expected_synthetic),"wrong native input")
@@ -489,13 +491,15 @@ def verify_native(qa,args,static,engine_sha,cohort):
              "native placement did not prove walls, columns and fences")
         needs_model=bool(placed["equipment"])
         expected_outcome="VERIFIED" if needs_model else "ABSTAINED_NO_CERTIFIED_ASSET"
-        if profile=="009":
+        if profile in ("009","010"):
             reps=case["representations"]
             must(type(reps) is dict and set(reps)=={"exact","similar","placeholder","openDividers"} and
                  all(whole(v) for v in reps.values()) and
                  reps["exact"]+reps["similar"]+reps["placeholder"]==placed["equipment"] and
                  reps["openDividers"]<=placed["fences"],"inconsistent reviewed objects")
             if name=="authorizedReal":
+                if profile=="010":
+                    must(reps["openDividers"]>0,"real test did not exercise open barriers")
                 must(min(reps["similar"],reps["placeholder"],placed["openings"])>0,
                      "real test did not exercise similar models, proxies and openings")
             else:
@@ -553,7 +557,7 @@ def promote(args):
     cohort=stage_cohort(stage,engine_sha,profile)
     static=audit_dist(stage,engine_sha,DB_SHA)
     verify_exercise(qa,args.report_sha,static,engine_sha,cohort,profile)
-    if profile in ("008","009"):
+    if profile in ("008","009","010"):
         must(all(getattr(args,k,None) for k in ("native_report_sha","tested_commit","tested_tree","real_input_sha","synthetic_input_sha")),
              "missing native promotion pins")
         verify_native(qa,args,static,engine_sha,cohort)
@@ -672,7 +676,7 @@ def main():
     mode=p.add_mutually_exclusive_group()
     mode.add_argument("--stage",metavar="LABEL",help="fresh benchmarks/out/cad2vc-PROFILE-stage-LABEL")
     mode.add_argument("--promote",metavar="LABEL",help="require w5_eval --run cad2vc-PROFILE-qa-LABEL; retain previous set")
-    p.add_argument("--release-profile",choices=("006","007","008","009"),default="006")
+    p.add_argument("--release-profile",choices=("006","007","008","009","010"),default="006")
     p.add_argument("--engine-exe",type=Path)
     p.add_argument("--topview-db",type=Path)
     p.add_argument("--runtime-notice-dir",type=Path)
@@ -687,11 +691,11 @@ def main():
     p.add_argument("--synthetic-input-sha",help="independently verified synthetic input SHA256")
     args=p.parse_args()
     native_pins=(args.native_report_sha,args.tested_commit,args.tested_tree,args.real_input_sha,args.synthetic_input_sha)
-    if args.release_profile in ("008","009") and args.promote is not None:
+    if args.release_profile in ("008","009","010") and args.promote is not None:
         if not all(native_pins):
             p.error("native promotion requires exact native receipt, Git commit/tree and both input pins")
     elif any(pin is not None for pin in native_pins):
-        p.error("native pins are reserved for CAD2VC-008/009 promotion")
+        p.error("native pins are reserved for CAD2VC-008/009/010 promotion")
     if args.release_profile!="006" and args.stage is None and args.promote is None:
         p.error("this release profile requires staged build and verified promotion")
     inputs=(args.engine_exe,args.topview_db,args.runtime_notice_dir)

@@ -120,7 +120,10 @@ internal sealed partial class Assembly3d
             if(!double.IsFinite(length)|| length<=0||length>Module*2000)
             {Miss("FENCE_SPAN_LIMIT");return;}
             var axis=f.Edge.U;
-            var stations=Stations(f);
+            // Fully surveyed rails already have a bearing at each joint. Never
+            // add default module posts or attach an unrelated symbol to them.
+            var stations=f.Survey?.Stations.Select(p=>(p-f.Edge.A).Dot(axis)).ToList()??Stations(f);
+            double width=f.Survey!=null?f.Edge.Width:PanelThickness;
             for(int j=1;j<stations.Count;j++)
             {
                 if(spans.Count>=Cap) {Miss("FENCE_SEGMENT_LIMIT");return;}
@@ -129,8 +132,10 @@ internal sealed partial class Assembly3d
                 // All unique endpoints are physical anchors; first owner
                 // owns shared corners, so two adjacent spans do not
                 // clone the same post. Net safety gates retain both anchors.
-                var p=Find(a) ?? Build(a,axis,j==1||r.Source.Review);
-                var q=Find(b) ?? Build(b,axis,j==stations.Count-1||r.Source.Review);
+                AnchoredPost At(V point,bool endpoint)=>Find(point)??(f.Survey!=null?
+                    new(point,width,width,axis,false):Build(point,axis,endpoint||r.Source.Review));
+                var p=At(a,j==1);
+                var q=At(b,j==stations.Count-1);
                 bool first=Install(f.Id,f.Status,p),last=Install(f.Id,f.Status,q);
                 spans.Add(new($"S{spans.Count+1}",f.Id,a,b,first,last));
                 double lo=Math.Max(0,(p.Point-a).Dot(axis)+p.Radial(axis));
@@ -138,7 +143,7 @@ internal sealed partial class Assembly3d
                 if(hi-lo<=Assembly3dGeometry.Tol)
                 { Miss("FENCE_PANEL_HAS_NO_SPAN");continue; }
                 if(!TryAdd(Shape(f.Id,"fence_panel",f.Status,100,FenceHeight-100,
-                    Assembly3dGeometry.Rect(a+axis*lo,a+axis*hi,PanelThickness)))) return;
+                    Assembly3dGeometry.Rect(a+axis*lo,a+axis*hi,width)))) return;
             }
         }
         foreach(var gate in gates)

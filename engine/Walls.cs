@@ -63,7 +63,7 @@ internal sealed partial class Spatial
         var groups=new Dictionary<string,List<Result.Wall>>();
         bool Veto(Seg s)
         {
-            if(CoversSwing(s))return true;
+            if(CoversSwing(s)||BlocksPassage(s))return true;
             V center=s.Mid;
             foreach(var d in devices.Query(Box.Of(center,center).Grow(50.001)))
             {
@@ -192,13 +192,17 @@ internal sealed partial class Spatial
             members.Add(new("","",p.Axis,"medial_axis_double",[p.A.Id,p.B.Id]));
         }
         RecoverJambWalls(groups,Veto);
+        TraceBuildingRuns(groups,forbidden,unsafeAreas);
         ConsolidateWallSupports(groups);
+        SeparateSetbacks(groups,unsafeAreas,forbidden);
+        SeparateReturns(groups,unsafeAreas,forbidden);
         foreach(var members in groups.Values.Where(m=>m.Count>0))
         {
             string id=r.GroupId;
             foreach(var w in members) r.Walls.Add(w with {Id=$"W{r.Walls.Count+1}",GroupId=id});
             r.Groups.Add(new(id,"wall_partition","有宽度的结构候选",members.Count,
                 [members[0].SourceKind,"measured_common_support","height_unconfirmed",
+                    ..(members.Any(w=>measuredRuns.Contains(w.Edge.Id))?new[]{"anchored_partition_run"}:[]),
                     ..(members.Any(w=>exteriorEvidence.Contains(w.Edge.Id))?new[]{"exterior_rail_continuity"}:[])],members[0].Edge.Mid));
         }
         HashSet<(V,V)> emitted=[];

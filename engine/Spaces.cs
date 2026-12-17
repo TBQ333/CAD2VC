@@ -86,7 +86,7 @@ internal sealed partial class Spatial
             if(actual.Length<3) continue;
             if(mark||conveyor)
             {
-                foreach(var s in actual) markings.Add(s.Id);
+                foreach(var s in actual) {markings.Add(s.Id);excludedBorders.Add(s.Id);}
                 rooms.Add((face,"forbidden"));
                 if(room) r.Local("CONFLICTING_ANCHORS",face.Bounds.Mid);
                 else r.Warn(mark?"FLOOR_MARKING":"TRANSPORT_ENVELOPE",face.Bounds.Mid,null,"INFO");
@@ -100,7 +100,7 @@ internal sealed partial class Spatial
             if(candidates.Length>4096)
             {
                 Hold(face.Bounds.Mid,"ISLAND_BOUNDARY_BUDGET");
-                foreach(var s in actual)markings.Add(s.Id);
+                foreach(var s in actual) {markings.Add(s.Id);excludedBorders.Add(s.Id);}
                 continue;
             }
             bool inside=false;
@@ -161,7 +161,7 @@ internal sealed partial class Spatial
             if(deviceWork>1_000_000)
             {
                 Hold(face.Bounds.Mid,"ISLAND_BOUNDARY_BUDGET");
-                foreach(var s in actual)markings.Add(s.Id);
+                foreach(var s in actual) {markings.Add(s.Id);excludedBorders.Add(s.Id);}
                 continue;
             }
             if(crossing||nearest>4500.000001)device=-1;
@@ -253,7 +253,12 @@ internal sealed partial class Spatial
                 }
                 else
                 {
-                    foreach(var s in actual) markings.Add(s.Id);
+                    foreach(var s in actual)
+                    {
+                        markings.Add(s.Id);
+                        if(veto||marked||anchored||swinging)excludedBorders.Add(s.Id);
+                        else islandBorders.Add(s.Id);
+                    }
                     plan.Info(veto?"FENCE_TRANSPORT_OR_MARK":device<0?"FENCE_HULL_OR_CLEARANCE":"FENCE_NO_WITNESS");
                     if(plan.Review&&crossing&&!veto&&!marked&&!swinging&&!anchored&&bays.Count<4096)bays.Add(face);
                     r.Local("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid,"fence_ring");

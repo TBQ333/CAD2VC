@@ -7,11 +7,11 @@ internal sealed class Clearance(Plan plan)
     const double Tol=.01; // ignore only boundary numerical contact (0.01 mm)
     const int Limit=1_000_000;
     readonly Index<Seg> strokes=new(plan.Edges.Concat(plan.Filled).Concat(plan.PeeledStrokes),
-        s=>s.Width==0?s.Box:Box.Around(Stroke(s)));
+        s=>s.Width==0?s.Box:Box.Around(Stroke(s)),anyOrder:true);
     readonly Index<Section> sections=new(plan.Sections.Concat(plan.PeeledSections),s=>
-        s.Shape=="circle"?Box.Of(s.Center,s.Center).Grow(s.Width/2):Box.Around(Outline(s)));
-    readonly Index<SolidRegion> fills=new(plan.Obstructions,s=>s.Bounds);
-    readonly Index<Plan.LeafCopy> copies=new(plan.LeafCopies,c=>c.Bounds);
+        s.Shape=="circle"?Box.Of(s.Center,s.Center).Grow(s.Width/2):Box.Around(Outline(s)),anyOrder:true);
+    readonly Index<SolidRegion> fills=new(plan.Obstructions,s=>s.Bounds,anyOrder:true);
+    readonly Index<Plan.LeafCopy> copies=new(plan.LeafCopies,c=>c.Bounds,anyOrder:true);
     int work;
 
     static V[] Stroke(Seg e)

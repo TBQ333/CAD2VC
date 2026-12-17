@@ -463,10 +463,56 @@ class Blueprint:
         import copy
         return copy.deepcopy(self._review)
 
+    def _optional_structures(self, family):
+        """Limit multi-group confirmation to a documented, complete cohort.
+
+        No other kind, partial member list or conflicting group can be pulled
+        in by a label. Per-group authorization still runs at placement.
+        """
+        if not self._has_profile or self.engine_version != "0.3.1":
+            return
+        panel = {"open_station_divider", "paired_bay_enclosure",
+                 "measured_process_exclusions", "height_unconfirmed"}
+        bays = {"open_station_divider", "repeated_machine_bay", "measured_process_exclusions"}
+        rails = {"open_station_divider", "measured_post_chain", "paired_rail_faces", "bolted_returns"}
+        measured = {"medial_axis_double", "measured_common_support", "height_unconfirmed"}
+        offset = measured | {"offset_outline", "projected_portal_clear"}
+        red = {i.get("groupId") for i in self._issues.values() if i["severity"] == "RED"}
+        for gid, g in self._groups.items():
+            if (g["status"] != "ASSUMED_PREVIEW" or not g["memberCount"] or gid in red
+                    or gid in self._hard_groups or gid in self._conflicted_groups):
+                continue
+            evidence = g.get("evidence")
+            if not isinstance(evidence, list) or not all(isinstance(e, str) for e in evidence):
+                continue
+            tags = set(evidence)
+            if len(tags) != len(evidence):
+                continue
+            wall = g["kind"] == "wall_partition"
+            if family == "dividers":
+                if not (wall and tags == panel or g["kind"] == "fence_ring" and tags in (bays, rails)):
+                    continue
+            elif family == "outlines":
+                if not wall or tags not in (offset, offset | {"concentric_bend"}, measured | {"isolated_return"}):
+                    continue
+            else:
+                continue
+            rows = self._ordered.get(gid, ())
+            role = "wall_body" if wall else "fence_panel"
+            owners = {r["ownerId"] for r in rows if r["role"] == role}
+            if len(owners) != g["memberCount"] or any(
+                    r["role"] not in ((role,) if wall else (role, "fence_post"))
+                    or r["status"] != "ASSUMED_PREVIEW" or r["ownerId"] not in owners for r in rows):
+                continue
+            if wall and any(self._owners[o].get("sourceKind") != "medial_axis_double" for o in owners):
+                continue
+            yield gid
+
     def divider_groups(self):
-        return tuple(g for g, v in self._groups.items() if v["kind"] == "fence_ring"
-                     and v["status"] == "ASSUMED_PREVIEW" and "open_station_divider" in v.get("evidence", ())
-                     and g not in self._hard_groups and g not in self._conflicted_groups)
+        return tuple(self._optional_structures("dividers"))
+
+    def outline_groups(self):
+        return tuple(self._optional_structures("outlines"))
 
     def equipment_batch(self, selections):
         """Issue only explicitly selected groups. B retains a proper catalog
@@ -882,8 +928,18 @@ class Blueprint:
                 abutment = (self._has_profile and row["status"] == "VERIFIED" and row.get("embeddedInWall") is True
                             and g["memberCount"] == 1 and {"frame_symbol", "measured_abutment"} < tags
                             and len(tags) == 3 and any(self._kinds.get(t) == "walls" for t in tags))
+                embedded = (self._has_profile and self.engine_version == "0.3.1"
+                            and row["status"] == "VERIFIED" and row.get("embeddedInWall") is True
+                            and row.get("shape") == "rect" and len(tags) == len(evidence))
+                terminal = (embedded and g["memberCount"] == 1 and len(tags) == 4
+                            and "coincident_sections" in tags and sourced(row, 5)
+                            and len(tags & {"opposed_wall_ends", "aligned_wall_terminal"}) == 1
+                            and sum(self._kinds.get(t) == "walls" and self._owners[t]["status"] == "VERIFIED"
+                                    for t in tags) == 2)
+                reveal = (embedded and g["memberCount"] == 2 and sourced(row, 4)
+                          and tags == {"paired_reveal_posts", "repeated_enclosure"})
                 return (g["kind"] == "column_grid" and
-                        (split or abutment or (tags == grid and g["memberCount"] >= 4)) and
+                        (split or abutment or terminal or reveal or (tags == grid and g["memberCount"] >= 4)) and
                         row.get("shape") in ("rect", "circle", "h_steel") and
                         all(in_range(row.get(k), 200, 1500) for k in ("widthMm", "depthMm")) and
                         row.get("assumptionNote") == "height assumed")
@@ -902,8 +958,29 @@ class Blueprint:
                             tags == measured | {"exterior_rail_continuity"} and owner not in self._hard_held and
                             sourced(row, 2) and len(row["sourceIds"]) == 2 and
                             in_range(row.get("thicknessMm"), 100, 500))
-                minimum = 79.99 if self._has_profile and source == "medial_axis_double" and row["status"] == "VERIFIED" else 299.999
-                return (g["kind"] == "wall_partition" and (tags == measured or exterior) and
+                verified = (self._has_profile and self.engine_version == "0.3.1" and source == "medial_axis_double"
+                            and row["status"] == "VERIFIED" and measured <= tags and len(evidence) == len(tags)
+                            and sourced(row, 2))
+                extra = tags - measured
+                minimum = 79.99 if verified else 299.999
+                certified = False
+                if verified:
+                    thickness = row.get("thicknessMm")
+                    if extra == {"concentric_bend"}:
+                        certified = (len(row["sourceIds"]) == 2 and 2 <= g["memberCount"] <= 384
+                                     and len(parts) == 1 and len(parts[0].get("polygonMm", ())) == 4
+                                     and in_range(thickness, 59.99, 550.01))
+                        minimum = 1
+                    elif extra == {"opposed_sliding_portals"}:
+                        certified = sourced(row, 6) and in_range(thickness, 59.99, 550.01)
+                        minimum = 49.99
+                    elif extra in ({"anchored_partition_run"}, {"anchored_partition_run", "measured_junction_cap"}):
+                        certified = in_range(thickness, 59.99, 550.01)
+                        minimum = max(40, thickness*.2)-.05 if certified else minimum
+                    elif extra in ({"measured_junction_cap"}, {"exterior_rail_continuity", "measured_junction_cap"}):
+                        certified = ("exterior_rail_continuity" not in extra or
+                                     (len(row["sourceIds"]) == 2 and in_range(thickness, 100, 500)))
+                return (g["kind"] == "wall_partition" and (tags == measured or exterior or certified) and
                         sourced(row, 2 if source == "medial_axis_double" else 1) and
                         in_range(row.get("thicknessMm"), 50, 1200) and minimum <= length <= 4000000 and
                         in_range(row.get("elevationMm"), 0, 0) and

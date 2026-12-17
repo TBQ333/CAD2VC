@@ -24,7 +24,8 @@ internal sealed partial class Assembly3d
         var columnIds=r.Columns.Select(c=>c.Id).ToHashSet(StringComparer.Ordinal);
         bool OwnMaterial(Body body,SolidRegion region)
         {
-            if(r.PaintOwner(region) is not {} owner)return false;
+            if(r.PaintOwner(region) is not {} owner)
+                return body.Role=="wall_body"&&body.Polygon is {} p&&r.FlushProfile(region,p);
             if(body.OwnerId==owner)return true;
             // The exact column footprint may abut a wall without cutting it.
             // Do not extend this contact allowance to unknown solids.
@@ -92,6 +93,7 @@ internal sealed partial class Assembly3d
             if(!blocked.Contains(id)) structural.Add(id);
         foreach(var w in r.Walls)
             if(structural.Contains(w.Id)&&groups.TryGetValue(w.GroupId,out var g)&&
+                !g.Evidence.Contains("offset_outline")&&!g.Evidence.Contains("isolated_return")&&
                 ((w.SourceKind is "medial_axis_double" or "hatch_solid" or "wide_polyline")&&g.Kind=="wall_partition"&&
                  g.Evidence.Contains("measured_common_support")&&g.Evidence.Contains("height_unconfirmed")||
                  w.SourceKind=="single_line_room"&&g.Kind=="wall_loop"&&g.Evidence.Contains("explicit_room_label")))
@@ -100,7 +102,10 @@ internal sealed partial class Assembly3d
             if(structural.Contains(c.Id)&&groups.TryGetValue(c.GroupId,out var g)&&g.Kind=="column_grid"&&
                (g.Evidence.Contains("non_collinear_lattice")&&g.Evidence.Contains("occupied_corners")&&
                 g.Evidence.Contains("rack_spacing_veto")||c.Status=="VERIFIED"&&g.Evidence.Contains("frame_symbol")&&
-                g.Evidence.Contains("measured_abutment"))) clear.Add(c.Id);
+                g.Evidence.Contains("measured_abutment")||c.Status=="VERIFIED"&&
+                (g.Evidence.Contains("opposed_wall_ends")||g.Evidence.Contains("aligned_wall_terminal"))&&
+                g.Evidence.Contains("coincident_sections")||c.Status=="VERIFIED"&&
+                g.Evidence.Contains("paired_reveal_posts")&&g.Evidence.Contains("repeated_enclosure")))clear.Add(c.Id);
         foreach(var f in r.Fences)
             if(structural.Contains(f.Id)&&groups.TryGetValue(f.GroupId,out var g)&&g.Kind=="fence_ring"&&
                g.Evidence.Contains("supported_boundary")&&g.Evidence.Contains("outside_dense_leaf_or_cluster")&&

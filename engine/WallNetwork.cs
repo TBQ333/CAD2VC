@@ -85,6 +85,24 @@ internal sealed partial class Spatial
     bool EligibleStrip(Strip p,Index<int> site,Seg[] strokes)
     {
         if(plan.SymbolStrokes.Contains(p.A.Id)||plan.SymbolStrokes.Contains(p.B.Id))return false;
+        // The four edges of a compact freestanding closed outline are
+        // not two independent faces of a pier. Demand an external support
+        // at one end. A real jamb may also be recovered by RecoverJambWalls.
+        if(p.Axis.Length<3*p.Axis.Width-.05&&
+            Math.Abs(p.A.Length-p.Axis.Length)<.05&&Math.Abs(p.B.Length-p.Axis.Length)<.05&&
+            SameDiscipline(p.A.Id,p.B.Id))
+        {
+            bool Capped(V end)=>site.Query(Box.Of(end,end).Grow(p.Axis.Width*.51)).Take(256).Any(e=>
+                Math.Abs(strokes[e].Length-p.Axis.Width)<.05&&strokes[e].Mid.Distance(end)<.05&&
+                Math.Abs(strokes[e].U.Dot(p.Axis.U))<.00001&&SameDiscipline(strokes[e].Id,p.A.Id));
+            if(Capped(p.Axis.A)&&Capped(p.Axis.B)&&
+                !site.Query(p.Axis.Box.Grow(p.Axis.Width*.51)).Take(257).Any(i=>{
+                    var t=strokes[i];
+                    return t.Id!=p.A.Id&&t.Id!=p.B.Id&&t.Length>p.Axis.Width+.05&&
+                        (t.Dist(p.Axis.A)<p.Axis.Width*.5+.05||t.Dist(p.Axis.B)<p.Axis.Width*.5+.05);
+                }))
+            {plan.Info("COMPACT_CLOSED_FITTING");return false;}
+        }
         if(!NearFrame(p.Axis))return true;
         bool known=SupportedStyle(p.A.Id)&&SupportedStyle(p.B.Id);
         if(known&&SameDiscipline(p.A.Id,p.B.Id))return true;

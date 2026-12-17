@@ -15,8 +15,8 @@ internal sealed partial class Spatial
         bool BlockWall(Seg e)
         {
             var polygon=Assembly3dGeometry.Rect(e.A,e.B,e.Width);
-            return obstacles.Query(Box.Around(polygon)).Any(s=>r.PaintOwner(s) is not {} id||
-                !embedded.Contains(id)&&Assembly3dGeometry.Intersects(polygon,s.Polygon));
+            return obstacles.Query(Box.Around(polygon)).Any(s=>r.PaintOwner(s) is {} id ?
+                !embedded.Contains(id)&&Assembly3dGeometry.Intersects(polygon,s.Polygon) : !r.FlushProfile(s,polygon));
         }
         HashSet<string> supported=[];
         foreach(var g in r.Groups)

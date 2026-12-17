@@ -10,8 +10,10 @@ internal sealed partial class Assembly3d
         var embedded=r.Columns.Where(c=>c.Embedded).Select(c=>c.Id).ToHashSet();
         var periodic=r.Groups.Where(Periodic).Select(g=>g.Id).ToHashSet(StringComparer.Ordinal);
         var knownColumns=r.Columns.Where(c=>periodic.Contains(c.GroupId)).Select(c=>c.Id).ToHashSet(StringComparer.Ordinal);
-        var abutments=r.Groups.Where(g=>g.Kind=="column_grid"&&g.Evidence.Contains("frame_symbol")&&
-            g.Evidence.Contains("measured_abutment")).Select(g=>g.Id).ToHashSet(StringComparer.Ordinal);
+        var abutments=r.Groups.Where(g=>g.Kind=="column_grid"&&
+            (g.Evidence.Contains("frame_symbol")&&g.Evidence.Contains("measured_abutment")||
+             g.Evidence.Contains("paired_reveal_posts")&&g.Evidence.Contains("repeated_enclosure")))
+            .Select(g=>g.Id).ToHashSet(StringComparer.Ordinal);
         var rectangularGrid=r.Columns.Where(c=>c.Embedded&&c.Shape.Shape=="rect"&&
             (knownColumns.Contains(c.Id)||abutments.Contains(c.GroupId)))
             .Select(c=>c.Id).ToHashSet(StringComparer.Ordinal);
@@ -63,7 +65,8 @@ internal sealed partial class Assembly3d
         {
             var w=wall[i];
             List<Body> parts=[Shape(w.Id,"wall_body",w.Status,Floor,WallTop,outlines[i])];
-            bool documentedColumnSubsumes=false,edgeRemnant=false;
+            string? enclosingColumn=null;
+            bool edgeRemnant=false;
             foreach(var c in columns.Query(bounds[i]))
             {
                 if(w.Status=="VERIFIED"&&c.Status!="VERIFIED")
@@ -78,7 +81,7 @@ internal sealed partial class Assembly3d
                 bool rectangle=rectangularGrid.Contains(c.OwnerId);
                 if(!knownColumns.Contains(c.OwnerId)&&!rectangle)continue;
                 if(parts.Count==0&&ContainsWholeColumnMaterial(c,outlines[i]))
-                {documentedColumnSubsumes=true;break;}
+                {enclosingColumn=c.OwnerId;break;}
                 if(!rectangle||parts.Count==0)continue;
                 var unchanged=prior.ToHashSet(ReferenceEqualityComparer.Instance);
                 int removed=parts.RemoveAll(p=>!unchanged.Contains(p)&&ColumnSkin(c,p,w.Edge));
@@ -98,12 +101,14 @@ internal sealed partial class Assembly3d
             volumes[i]=parts;
             if(parts.Count==0)
             {
-                if((documentedColumnSubsumes||edgeRemnant)&&r.Groups.Any(g=>g.Id==w.GroupId)&&r.Groups.Count<8192)
+                if((enclosingColumn!=null||edgeRemnant)&&r.Groups.Any(g=>g.Id==w.GroupId)&&r.Groups.Count<8192)
                 {
                     // No resolvable independent wall body survives the trim.
                     // Retain its 2D source reference and block its aperture,
                     // but do not reinsert a coincident 3D preview solid.
                     string reason=MarkSubsumedWall(order[i],w,edgeRemnant);
+                    if(enclosingColumn!=null&&!edgeRemnant)
+                        r.EnclosedWalls[r.Walls[order[i]].GroupId]=enclosingColumn;
                     if(!issues.Contains(reason))issues.Add(reason);
                     continue;
                 }

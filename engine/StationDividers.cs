@@ -65,7 +65,7 @@ internal sealed partial class Spatial
             .Select(g=>g.Key).ToHashSet();
         if(definitions.Count==0)return;
         var ink=new Index<Seg>(plan.Edges,e=>e.Box.Grow(e.Width*.5));
-        var taken=new HashSet<string>();
+        var taken=PairedBays(repeated,ink,islandIx);
         foreach(var c in repeated)
         {
             if(!definitions.Contains(c.Machine.Definition)||c.Sides.Any(e=>taken.Contains(e.Id)))continue;
