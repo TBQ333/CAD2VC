@@ -2,7 +2,7 @@ namespace Cad2Vc;
 
 internal static class DividerChecks
 {
-    public static void Run()
+    public static int Run()
     {
         int count=0;
         foreach(var mode in new[]{"review","transport","floor","one","noFeed","off","unproven","offScale"})
@@ -49,5 +49,6 @@ internal static class DividerChecks
             count++;
         }
         Console.WriteLine($"PASS open work-cell dividers={count}");
+        return count;
     }
 }

@@ -4,7 +4,7 @@ namespace Cad2Vc;
 
 internal static class ReviewChecks
 {
-    public static void Run()
+    public static int Run()
     {
         int tests=0;
         void Assert(bool value)
@@ -73,5 +73,6 @@ internal static class ReviewChecks
         Assert(result.Walls.Count==4&&result.Walls.All(w=>w.Edge.Width==165&&w.Status==Result.Preview&&
             result.PreviewPlanClear.Contains(w.Id)));
         Console.WriteLine($"PASS review and reservation checks={tests}");
+        return tests;
     }
 }

@@ -243,12 +243,11 @@ internal static class Checks
         Console.WriteLine($"PASS cad007={extra}");
         int cad008=Cad008WallColumnChecks.Run()+Cad008FenceChecks.Run()+Cad008EquipmentChecks.Run();
         Console.WriteLine($"PASS cad008={cad008}");
-        Console.WriteLine($"PASS ownership={OwnershipChecks.Run()}");
-        SwingChecks.Run();
-        NetworkChecks.Run();
-        Assembly3d.CheckDimensions();
-        DividerChecks.Run();
-        ReviewChecks.Run();
+        int ownership=OwnershipChecks.Run();
+        Console.WriteLine($"PASS ownership={ownership}");
+        int cad009=ownership+SwingChecks.Run()+NetworkChecks.Run()+Assembly3d.CheckDimensions()
+                       +DividerChecks.Run()+ReviewChecks.Run();
+        Console.WriteLine($"PASS cad009={cad009}");
         Console.WriteLine($"PASS total={count}");
         return 0;
     }

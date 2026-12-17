@@ -91,7 +91,7 @@ def checked_counts(engine_sha,stdout,profile="006"):
     tiles=[x.split(maxsplit=2)[1] for x in stdout.splitlines() if x.startswith(b"PASS topology=")]
     require(summaries==[f"PASS total={total}".encode()] and
             tiles==([f"topology={topology}".encode()] if topology else []),"INSTALLED_EXE_SELFTEST_COUNTS")
-    for lane in ("cad007","cad008"):
+    for lane in ("cad007","cad008","cad009"):
         prefix=f"PASS {lane}=".encode()
         observed=[x for x in stdout.splitlines() if x.startswith(prefix)]
         wanted=counts.get(lane+"SelftestCount")
@@ -281,14 +281,16 @@ def main(argv=None):
     parser.add_argument("--engine-sha",required=True)
     parser.add_argument("--catalog-sha",required=True)
     parser.add_argument("--run",required=True)
-    parser.add_argument("--release-profile",choices=("006","007","008"),default="006")
+    parser.add_argument("--release-profile",choices=("006","007","008","009"),default="006")
     args=parser.parse_args(argv)
     require(os.name=="nt" and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",args.run) is not None,
             "WRONG_ENVIRONMENT_OR_RUN_ID")
-    if args.release_profile=="008":
-        lane=re.fullmatch(r"cad2vc-008-qa-([A-Za-z0-9_-]{1,32})",args.run)
-        require(lane is not None,"WRONG_008_RUN_ID")
-        require(checked_local(args.dist,True)==out_dir(lane.group(1),"stage","008"),"WRONG_008_STAGED_SET")
+    if args.release_profile in ("008","009"):
+        profile=args.release_profile
+        lane=re.fullmatch(r"cad2vc-"+profile+r"-qa-([A-Za-z0-9_-]{1,32})",args.run)
+        require(lane is not None,"WRONG_"+profile+"_RUN_ID")
+        require(checked_local(args.dist,True)==out_dir(lane.group(1),"stage",profile),
+                "WRONG_"+profile+"_STAGED_SET")
     report_home=checked_local(REPO/"benchmarks"/"out",True)/args.run
     report_home.mkdir()
     try:

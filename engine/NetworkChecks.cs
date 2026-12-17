@@ -2,7 +2,7 @@ namespace Cad2Vc;
 
 internal static class NetworkChecks
 {
-    public static void Run()
+    public static int Run()
     {
         int count=0;
         foreach(double rotation in new[]{0,.499,2.49})
@@ -46,5 +46,6 @@ internal static class NetworkChecks
             count++;
         }
         Console.WriteLine($"PASS measured partition network={count}");
+        return count;
     }
 }

@@ -1,23 +1,25 @@
-# CAD2VC for Visual Components @VC_VERSION@ / @EDITION@
+# CAD2VC 009 · Visual Components @VC_VERSION@ · @EDITION@
 
-Windows x64. This portable package uses a self-contained .NET 8 engine: no separate .NET install is needed. A licensed installation of the matching Visual Components release is required.
+适用 Windows x64 和已获许可的 Visual Components @VC_VERSION@。自带 .NET 8 运行时，VC 使用自带 Python 3。所有计算在本机完成。
 
-## Install and try
+## 安装和回退
 
-1. Completely extract the ZIP to an ordinary local folder; do not run the installer while browsing inside the ZIP. Close the matching Visual Components release.
-2. From the extracted folder in PowerShell, run:
-   
-       powershell -NoProfile -File .\Install-CAD2VC.ps1
+1. 对照交付清单核对 ZIP 的 SHA256。完整解压到普通本机目录，关闭对应版本的 VC。
+2. 在解压目录中打开 PowerShell，先运行 `powershell -NoProfile -File .\Install-CAD2VC.ps1 -PlanOnly` 核对目录，再去掉 `-PlanOnly` 安装。遵循公司的脚本信任规定。安装器不会变更执行策略。
+3. 若同版本已有另一份入口，先将“文档 / Visual Components / @VC_VERSION@ / My Commands / Python 3”下旧的 `cmd_CAD2VC.py` 单独备份到命令目录之外。保留 LocalAppData / CAD2VC / @VC_VERSION@ 下的旧版本。关闭 VC 后换回备份入口即可回退。
+4. 打开 VC，在主页的 Python 3 菜单点击「CAD2VC 一键布厂」。首次试用请新建空白布局。不要把未核对的布局直接用于生产。
 
-   If Windows denies an unsigned download, verify the published ZIP hash first and follow your organization's trusted-script procedure. The installer does not change execution policy, install services, or start any app. For a read-only validation, append -PlanOnly.
-3. Restart Visual Components @VC_VERSION@. On Home, choose Python 3 > CAD2VC 一键布厂. With a new disposable layout, choose a local DWG/DXF, analyze, and review the plan before placing VERIFIED members. Review uncertain group/issue IDs separately.
-4. Confirm placement from multiple views, including wall joints, apertures and gate posts. Close or undo the trial layout when finished. The command never automatically adopts components made by another session as its own.
+## 从图纸到布局
 
-The command file is installed in the Windows Documents known folder under Visual Components / @VC_VERSION@ / My Commands / Python 3. Version 5.1 and 5.2 use their own version folder and the Python 3 command menu. Payloads live under Local AppData / CAD2VC / @VC_VERSION@ / package-content-ID. The script never replaces a different command or payload. To switch between distinct packages of the same version, close VC and move your previous CAD2VC launcher aside first; leave every other file intact. Run the replacement installer and restart VC.
+- 粘贴本机 DWG/DXF 路径。尺寸单位是 mm。默认墙高、柱高、栏高、门净高为 3000、3000、2000、2100，占位高、单线墙厚为 1600、200。改完可点「保存尺寸为本机默认」。更改后重新分析。门净高不得高于墙高。
+- 「分析图纸（只读）」先看摘要。「一键安全布置」重新读取图纸并只放通过检查的结构和已验证匹配。安全预览和人工确认请分别检查，勿在已有车间上反复叠加。用问题号导航或开局部图看门洞、墙柱交接与通道。
+- 切换组，查看本组图与模型朝向。核对型号、正面、基点和占地后，在设备方案栏输入 B1、B2 或 B3 选相似模型，末尾加 R 可转 180°。C 按实测二维占地和统一高度放置占位体。B 需要真实本地模型通过身份和尺寸校验。缺件时可以另选 C。相似和占位均不代表原厂型号已确定。
+- 多组可输入 `G12=B1,G20=C`（以本次组号为准），也可先选 B，再对其余组输入「全部C」。点「确认设备方案」。需要下次用时，点「记住已摆设备的选型」，重新分析后填「复用」并确认。形状或方向方案变化时需重选。
+- 开口隔栏属于待核对的站位边界。确认图中线段用途、开口及通行方向后才按组或批量摆放。切勿视作已验证的安全围栏设计。
+- 按组撤销或「清除本会话托管对象」只处理本会话创建、身份仍可核对的对象。请在关闭布局和重启 VC 前完成。另存为新布局可保留已审结果。
 
-## Full and Lite
+## 离线资源和数据
 
-Full includes the approved 4,311-record offline top-view feature index. Lite does not include that index and gracefully abstains on unproven equipment. Both discover the engine and any bundled index without an absolute-path setting. The feature index is not a bundle of proprietary models. If exact, licensed, compatible local component files are available, the installed payload can accept a user-maintained config/asset_index.json under vc_plugin. It maps exact catalog IDs to approved local absolute component files. Keep that local file private. Missing or mismatched assets are reported; no lookalike is placed. Shape envelopes still come from the C# blueprint, not Python reconstruction from CAD.
+Full 自带 4,311 条顶视特征，Lite 可另填兼容顶视库。安装包不含厂商三维模型。模型只按需从本地许可资源读取，可选填资产索引 JSON。纯 C 占位不依赖厂商模型。图纸快照、切片、日志和偏好存放在本机 LocalAppData / CAD2VC / runs，按项目保密要求管理。不要分享私有图纸、切片和索引。第三方声明见 notices 目录。
 
-**Validation boundaries:** packaged engine and plugin are checked headlessly with deterministic synthetic DWGs/DXFs and a mock VC host. Live VC 5.1/5.2 UI installation, proprietary model rendering and viewport performance are NOT_RUN. Only use your authorized plant drawings. Included vendor third-party notices are under notices/.
-
+静态包清单记录构建时状态。真机测试范围以随版本交付的验收报告为准。请在所用 VC 版本和本机资源环境下复核。

@@ -179,6 +179,19 @@ class ReleaseGate(unittest.TestCase):
         with self.assertRaises(ValueError):
             checked_counts(pack.W5_ENGINE,b"PASS total=63\n","008")
 
+    def test_009_rejects_missing_or_repeated_release_checks(self):
+        from w5_eval import checked_counts
+        old=b"PASS topology=21\nPASS total=68\nPASS cad007=20\nPASS cad008=52\n"
+        current=old+b"PASS cad009=104\n"
+        digest="e"*64
+        self.assertEqual(checked_counts(digest,current,"009")["cad009SelftestCount"],104)
+        for bad in [old,current.replace(b"104",b"103"),current+b"PASS cad009=104\n",
+                    current.replace(b"cad008=52",b"cad008=51")]:
+            with self.assertRaises(ValueError):
+                checked_counts(digest,bad,"009")
+        with self.assertRaises(ValueError):
+            checked_counts(digest,current,"008")
+
     def test_isolated_008_paths_and_missing_wrong_profile_receipt(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(pack,"ROOT",Path(tmp)), \
                 patch.object(pack,"source_cohort",return_value="d"*64):

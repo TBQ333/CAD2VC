@@ -2,7 +2,7 @@ namespace Cad2Vc;
 
 internal sealed partial class Assembly3d
 {
-    internal static void CheckDimensions()
+    internal static int CheckDimensions()
     {
         int count=0;
         foreach(var text in new[]{"4500,7800,2450,3200,1200,180","6100,2400,1600,2200,1400,300",
@@ -35,5 +35,6 @@ internal sealed partial class Assembly3d
             catch(Exception e) when(e is ArgumentException or FormatException){count++;}
         }
         Console.WriteLine($"PASS drawing profiles={count}");
+        return count;
     }
 }
