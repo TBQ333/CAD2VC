@@ -284,6 +284,7 @@ class Blueprint:
         self._segments = _index(_rows(asm, "fenceSegments", 200000))
         self._validate_assembly()
         self._validate_structural_clearances(data)
+        self._check_review(data)
         if asm["automatic3dPlacementAllowed"]:
             self._prerequisites()
             require(any(r["status"] == "VERIFIED" for r in self._volumes.values()),
@@ -329,6 +330,115 @@ class Blueprint:
             require(isinstance(off, list) and len(off) == 3, "EQUIPMENT_ORIGIN")
             for v in off:
                 _number(v)
+
+    def _check_review(self, data):
+        self._review = {}
+        signatures = set()
+        for family in _rows(data, "equipmentReview", 64) if "equipmentReview" in data else ():
+            group = _id(family.get("groupId"))
+            g, sig = self._groups.get(group), family.get("signature")
+            require(self._has_profile and group not in self._review and _sha(sig) and sig not in signatures
+                    and g and g["kind"] == "equipment_family" and g["status"] == "ASSUMED_PREVIEW"
+                    and "manual_model_choice" in g.get("evidence", ()), "REVIEW_GROUP")
+            signatures.add(sig)
+            observed, count = family.get("observed"), family.get("eligible")
+            require(type(observed) is int and type(count) is int and 0 < count <= observed <= 1000000
+                    and count == g["memberCount"] and type(family.get("reflected")) is bool, "REVIEW_COUNT")
+            w, d = (_number(family.get(k), lower=300, upper=30000) for k in ("widthMm", "depthMm"))
+            choices = _rows(family, "options", 3)
+            keys = set()
+            for choice in choices:
+                key, angle = choice.get("catalogId"), choice.get("quarterTurn")
+                require(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.:{}-]{1,128}", key)
+                        and key.lower() not in keys and type(angle) is int and angle in range(4)
+                        and choice.get("category") in ("robot", "conveyor", "container", "machine", "accessory",
+                                                        "positioner", "packaging", "workstation", "agv")
+                        and isinstance(choice.get("name"), str) and 0 < len(choice["name"]) <= 100
+                        and all(c.isprintable() for c in choice["name"]), "REVIEW_MODEL")
+                keys.add(key.lower())
+                _number(choice.get("outlineScore"), lower=.5, upper=1)
+                for field in ("sizeMm", "originToCenterMm"):
+                    arr = choice.get(field)
+                    require(isinstance(arr, list) and len(arr) == 3, "REVIEW_DIMENSIONS")
+                    for value in arr:
+                        _number(value, lower=1 if field=="sizeMm" else -1e6, upper=1e6)
+                x, y, z = choice["sizeMm"]
+                if angle % 2:
+                    x, y = y, x
+                require(.7699 <= x/w <= 1 and .7699 <= y/d <= 1 and 50 <= z <= 30000,
+                        "MODEL_EXCEEDS_FOOTPRINT")
+            orders = self._ordered.get(group, ())
+            require(len(orders) == count and len({v["ownerId"] for v in orders}) == count,
+                    "REVIEW_ASSEMBLY")
+            for order in orders:
+                row = order.get("equipment")
+                require(row and row.get("status") == "ASSUMED_PREVIEW" and row.get("matchReason") == "DIMENSIONAL_PROXY"
+                        and row.get("category") == "placeholder" and row.get("mirrored") is family["reflected"]
+                        and row.get("vcCatalogHint") is None and row.get("elevationMm") == order["zMinMm"] == 0
+                        and row["sizeMm"][2] == order["zMaxMm"] == self.dimensions["proxy"]
+                        and abs(w-row["sizeMm"][0]) <= .01 and abs(d-row["sizeMm"][1]) <= .01
+                        and len(order.get("polygonMm", ())) == 4, "REVIEW_FOOTPRINT")
+                # Check that the authored rigid pose describes the signed volume.
+                a = math.radians(row["yawDeg"])
+                c, s = math.cos(a), math.sin(a)
+                cx, cy = row["centerMm"]
+                for (x, y), (i, j) in zip(order["polygonMm"], ((-1,-1),(1,-1),(1,1),(-1,1))):
+                    u, v = row["sizeMm"][0]*i/2, row["sizeMm"][1]*j/2
+                    require(abs(x-cx-u*c+v*s) < .002 and abs(y-cy-u*s-v*c) < .002, "REVIEW_POSE")
+            self._review[group] = family
+        for group, rows in self._ordered.items():
+            if any(v.get("equipment", {}).get("matchReason") == "DIMENSIONAL_PROXY" for v in rows):
+                require(group in self._review, "MISSING_FAMILY_RECEIPT")
+
+    @property
+    def review_families(self):
+        import copy
+        return copy.deepcopy(self._review)
+
+    def divider_groups(self):
+        return tuple(g for g, v in self._groups.items() if v["kind"] == "fence_ring"
+                     and v["status"] == "ASSUMED_PREVIEW" and "open_station_divider" in v.get("evidence", ())
+                     and g not in self._hard_groups and g not in self._conflicted_groups)
+
+    def equipment_batch(self, selections):
+        """Issue only explicitly selected groups. B retains a proper catalog
+        rotation and origin. C keeps the signed CAD footprint and no asset ID."""
+        import copy
+        require(isinstance(selections, dict) and selections and len(selections) <= 64, "SELECT_FAMILIES")
+        rows = []
+        for group, code in selections.items():
+            family = self._review.get(group)
+            require(family and isinstance(code, str) and re.fullmatch(r"C|B[1-3]R?", code), "SELECT_FAMILIES")
+            self.authorize_group(group)
+            model = None
+            if code.startswith("B"):
+                index = int(code[1])-1
+                require(index < len(family["options"]), "MODEL_UNAVAILABLE")
+                model = family["options"][index]
+            for source in self._ordered[group]:
+                row = copy.deepcopy(source)
+                equipment = row.pop("equipment")
+                row.update(status="USER_CONFIRMED", representation=code)
+                if model is None:
+                    row.update(role="equipment_proxy", proxyPose=[*equipment["centerMm"], equipment["yawDeg"]],
+                               sourceReflected=equipment["mirrored"])
+                else:
+                    # The second allowed heading is the reverse of the drawn
+                    # model arrow. Neither pose uses negative 3D scale.
+                    turn = (model["quarterTurn"] + 2*int(code.endswith("R"))) % 4
+                    x, y, z = model["sizeMm"]
+                    width, depth = equipment["sizeMm"][:2]
+                    require((x <= width and y <= depth) if turn%2 == 0 else (y <= width and x <= depth),
+                            "MODEL_EXCEEDS_FOOTPRINT")
+                    equipment.update(status="USER_CONFIRMED", category=model["category"], mirrored=False,
+                                     sourceReflected=family["reflected"], matchReason="USER_SELECTED_SIMILAR",
+                                     vcCatalogHint=model["catalogId"], sizeMm=model["sizeMm"].copy(),
+                                     yawDeg=(equipment["yawDeg"]+90*turn)%360,
+                                     catalogOriginToCenterMm=model["originToCenterMm"].copy())
+                    row.update(equipment=equipment, zMaxMm=z)
+                rows.append(row)
+        return tuple(rows)
+
     def _group_for(self, ident):
         row = self._owners[ident]
         return self._owners[row["hostId"]]["groupId"] if self._kinds[ident] == "openings" else row["groupId"]
@@ -616,6 +726,7 @@ class Blueprint:
         if confirm:
             require(bool(active) and group_ids is not None, "CONFIRMATION_REQUIRED")
             for group in active:
+                require(group not in self._review, "EXPLICIT_MODEL_CHOICE_REQUIRED")
                 self.authorize_group(group)
         else:
             self.authorize_auto()
@@ -699,14 +810,22 @@ class Blueprint:
                 split = (self.engine_version == "0.3.1" and row["status"] == "VERIFIED" and
                          tags == grid | {"per_owner_physical_clearance"} and owner not in self._hard_held
                          and g["memberCount"] >= 1)
+                abutment = (self._has_profile and row["status"] == "VERIFIED" and row.get("embeddedInWall") is True
+                            and g["memberCount"] == 1 and {"frame_symbol", "measured_abutment"} < tags
+                            and len(tags) == 3 and any(self._kinds.get(t) == "walls" for t in tags))
                 return (g["kind"] == "column_grid" and
-                        (split or (tags == grid and g["memberCount"] >= 4)) and
+                        (split or abutment or (tags == grid and g["memberCount"] >= 4)) and
                         row.get("shape") in ("rect", "circle", "h_steel") and
                         all(in_range(row.get(k), 200, 1500) for k in ("widthMm", "depthMm")) and
                         row.get("assumptionNote") == "height assumed")
             length = math.dist(_xy(row.get("startMm")), _xy(row.get("endMm")))
             if kind == "walls":
                 source = row.get("sourceKind")
+                if source == "single_line_room":
+                    return (self._has_profile and g["kind"] == "wall_loop" and g["memberCount"] >= 3
+                            and tags == {"bounded_face", source, "assumed_width_and_height", "explicit_room_label"}
+                            and 0 < length <= 4000000 and row.get("elevationMm") == 0
+                            and row.get("thicknessMm") == self.dimensions["singleWidth"])
                 if source not in ("medial_axis_double", "wide_polyline", "hatch_solid"):
                     return False
                 measured = {source, "measured_common_support", "height_unconfirmed"}
@@ -714,9 +833,10 @@ class Blueprint:
                             tags == measured | {"exterior_rail_continuity"} and owner not in self._hard_held and
                             sourced(row, 2) and len(row["sourceIds"]) == 2 and
                             in_range(row.get("thicknessMm"), 100, 500))
+                minimum = 79.99 if self._has_profile and source == "medial_axis_double" and row["status"] == "VERIFIED" else 299.999
                 return (g["kind"] == "wall_partition" and (tags == measured or exterior) and
                         sourced(row, 2 if source == "medial_axis_double" else 1) and
-                        in_range(row.get("thicknessMm"), 50, 1200) and 299.999 <= length <= 4000000 and
+                        in_range(row.get("thicknessMm"), 50, 1200) and minimum <= length <= 4000000 and
                         in_range(row.get("elevationMm"), 0, 0) and
                         row.get("assumptionNote") == "height and elevation assumed")
             base = {"outside_dense_leaf_or_cluster", "supported_boundary"}

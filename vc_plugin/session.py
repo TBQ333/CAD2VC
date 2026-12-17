@@ -11,6 +11,9 @@ class Session:
         self.placement = placement
         self.dimensions = None
         self.review = False
+        self._review_pending = None
+        self._pending_choices = {}
+        self.choices = {}
         self.timer = timer
         self.hud = hud
         self.opener = opener
@@ -75,7 +78,7 @@ class Session:
         self._thread()
         self._reap_cancelled()
         require(not self._close_requested, "SESSION_CLOSED")
-        require(self.state not in ("READING", "PLACING", "CANCELLING") and
+        require(self.state not in ("READING", "PLACING", "CANCELLING", "INDEXING") and
                 not getattr(self.placement,"busy",False), "SESSION_BUSY")
 
     def _accept_source_change(self, bp=None):
@@ -209,6 +212,10 @@ class Session:
                         "MIXED_ASSET_GROUP")
                 rows = tuple(r for r in rows if r["groupId"] not in self.skipped_assets)
                 require(bool(rows), "NO_EXACT_LOCAL_ASSET")
+        return self._begin_rows(rows)
+
+    def _begin_rows(self, rows, choices=None):
+        self._pending_choices = dict(choices or {})
         self._cancel_requested = False
         self._batch_groups = {row["groupId"] for row in rows}
         require(not self._batch_groups.intersection(self._placed_groups), "GROUP_ALREADY_PLACED")
@@ -243,6 +250,67 @@ class Session:
     def confirm_group(self, group_id):
         return self._batch((group_id,), confirm=True)
 
+    def confirm_dividers(self):
+        self._ready()
+        require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
+        groups = [g for g in self.blueprint.divider_groups() if g not in self._placed_groups]
+        require(groups, "NO_PENDING_DIVIDERS")
+        return self._batch(groups, confirm=True)
+
+    def confirm_equipment(self, choices, asset_index=None):
+        self._ready()
+        require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
+        rows = self.blueprint.equipment_batch(choices)
+        require(not self._placed_groups.intersection(choices), "GROUP_ALREADY_PLACED")
+        needed = tuple(dict.fromkeys(row["equipment"]["vcCatalogHint"] for row in rows if "equipment" in row))
+        if not needed:
+            return self._begin_rows(rows, choices)
+        host = self.placement.host
+        if self._index_args and callable(getattr(host, "index_local", None)):
+            root, explicit, home = self._index_args
+            self._cancel_requested = False
+            self._review_pending = (rows, choices.copy(), needed)
+            self._index_at = time.monotonic()
+            self.index_ms, self.index_demand = 0, len(needed)
+            self._index_started = True
+            self.state, self.error = "INDEXING", None
+            try:
+                host.index_local(root, explicit if asset_index is None else asset_index, home, demanded_ids=needed)
+                self._start_timer()
+                self._hud(self.status_stage, 0, 0)
+            except Exception:
+                self._cancel_index()
+                self._review_pending = None
+                self._stop_ui()
+                self.state, self.error = "FAILED", "ASSET_INDEX_UNAVAILABLE"
+                raise ContractError(self.error) from None
+            return len(rows)
+        return self._confirm_indexed(rows, choices, needed)
+
+    def _confirm_indexed(self, rows, choices, needed):
+        check = getattr(self.placement.host, "catalog_problem", None)
+        require(callable(check) and all(check(k) is None for k in needed), "NO_SIMILAR_LOCAL_ASSET")
+        return self._begin_rows(rows, choices)
+
+    def _review_tick(self):
+        self.index_ms = round((time.monotonic()-self._index_at)*1000)
+        if self.placement.host.indexing:
+            self._hud(self.status_stage, 0, 0)
+            return False
+        self._index_started = False
+        pending, self._review_pending = self._review_pending, None
+        self._stop_ui()
+        if self._close_requested or self._cancel_requested:
+            self.state = "CANCELLED"
+            return True
+        try:
+            self._confirm_indexed(*pending)
+            return False
+        except Exception as exc:
+            self.state = "FAILED"
+            self.error = str(exc) if isinstance(exc, ContractError) else "MODEL_PLACEMENT_REJECTED"
+            return True
+
     def tick(self):
         """Single timer slice; only the session owner may read/write the VC host."""
         self._thread()
@@ -260,6 +328,8 @@ class Session:
                     pass
 
     def _tick(self):
+        if self.state == "INDEXING":
+            return self._review_tick()
         if self.state in ("READING", "CANCELLING"):
             try:
                 bp = self._job.poll()
@@ -309,6 +379,8 @@ class Session:
             self._hud(self.status_stage, at, size)
             if done:
                 self._placed_groups.update(self._batch_groups)
+                self.choices.update(self._pending_choices)
+                self._pending_choices.clear()
                 self._batch_groups.clear()
                 self.state = "COMPLETED_WITH_ISSUES" if self.placement.last_diagnostics or self.skipped_assets else "COMPLETE"
                 self._stop_ui()
@@ -382,6 +454,11 @@ class Session:
         self._thread()
         self._cancel_requested = True
         self._cancel_index()
+        if self.state == "INDEXING":
+            self._review_pending = None
+            self.state, self.error = "CANCELLED", None
+            self._stop_ui()
+            return
         self._preview_after_read = False
         self._auto_after_read = False
         if self.state in ("READING", "CANCELLING") and self._job is not None:
@@ -428,6 +505,8 @@ class Session:
         self._ready()
         count = self.placement.clear()
         self._placed_groups.clear()
+        self.choices.clear()
+        self._pending_choices.clear()
         self.skipped_assets = {}
         self.state, self.error = ("READY" if self.blueprint is not None else "IDLE"), None
         return count
@@ -438,6 +517,7 @@ class Session:
         self.blueprint.authorize_undo_group(group_id, self.placement.managed_owner_ids())
         count = self.placement.undo_group(group_id)
         self._placed_groups.discard(group_id)
+        self.choices.pop(group_id, None)
         return count
 
     def pick_issue(self, issue_id, open_slice=False):

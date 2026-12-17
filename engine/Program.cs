@@ -45,25 +45,26 @@ internal static class Program
             plan.Review=mode=="batch";
             var result=new Spatial(plan).Run();
             long spatialMs=timer.ElapsedMilliseconds;
-            EquipmentRecognition.Run(result,topview,!plan.HasFatalLoss&&
+            var catalog=EquipmentRecognition.Run(result,topview,!plan.HasFatalLoss&&
                 !result.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null));
             long matchMs=timer.ElapsedMilliseconds;
-            var assembly=new Assembly3d(result).Run();
+            var assembly=new Assembly3d(result).Run(catalog);
             long assemblyMs=timer.ElapsedMilliseconds;
             var bounds=plan.Extents;
             foreach(var (code,n) in plan.Loss) result.Warn(code,bounds.Mid,null,"RED",$"Count: {n}");
             if(result.Groups.Count==0) result.Warn("NO_STRUCTURAL_EVIDENCE",bounds.Mid);
+            result.ClassifyFindings();
             Directory.CreateDirectory(folder);
             Dictionary<string,string> slices=[];
             if(svg!=null)
             {
                 Directory.CreateDirectory(svg);
                 var render=new Diagram(result);
-                foreach(var (key,point) in result.Groups.Select(g=>(g.Id,g.Focus)).Concat(result.Issues.Select(i=>(i.Id,i.Position))).Take(64))
+                foreach(var (key,point) in result.SliceTargets())
                 {
                     string file=Path.Combine(svg,$"{sha[..12]}-{key}.svg");
                     string relative=ArtifactPaths.Relative(folder,file);
-                    render.Save(file,point);
+                    render.Save(file,point,key);
                     slices[key]=relative;
                 }
             }
@@ -126,6 +127,7 @@ internal static class Program
                 assumptionNote=o.Height.HasValue?"planar aperture bound; physical height and safety not assessed":
                     "planar aperture bound; height assumed; 3D clearance and safety not assessed"}),
             equipment=r.Equipment.Select(e=>e.Json()),
+            equipmentReview=r.ReviewFamilies.Select(f=>f.Json()),
             issues=r.Issues.Select(i=>new{id=i.Id,code=i.Code,summary=i.Detail==null?i.Code:i.Code+": "+i.Detail,
                 severity=i.Severity,positionMm=i.Position.XY,groupId=i.GroupId,svgSliceRelPath=paths.GetValueOrDefault(i.Id)})
         };

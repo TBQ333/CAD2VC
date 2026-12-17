@@ -36,7 +36,7 @@ internal sealed partial class Assembly3d(Result r)
     long trimWork;
     const int Cap=200000;
 
-    public object Run()
+    public object Run(TopviewCatalog? catalog=null)
     {
         Columns();
         Walls();
@@ -54,6 +54,7 @@ internal sealed partial class Assembly3d(Result r)
         if(r.Source.HasFatalLoss) Miss("INCOMPLETE_SOURCE");
         CertifyPreviews();
         ReleasePeriodicColumnOwners();
+        if(r.Source.Review)ReviewEquipment(catalog??new([],"NO_DATABASE"));
         bool Committed(Body a,Body b)=>a.Status=="VERIFIED"&&b.Status=="VERIFIED";
         int committed=clashes.Count(c=>Committed(c.Left,c.Right))+intrusions.Count(c=>Committed(c.Hole,c.Solid));
         return new {

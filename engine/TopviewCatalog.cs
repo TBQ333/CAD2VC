@@ -8,7 +8,7 @@ namespace Cad2Vc;
 // The official cache stores local millimetres as signed-16 offsets in
 // a 60,000-unit square centered on the physical footprint, not the INSERT.
 internal sealed record TopviewRow(string Key,string Category,V Size,V Mid,double Bottom,
-    double Height,byte[] Edges)
+    double Height,byte[] Edges,string Display="")
 {
     public Seg[] Profile()
     {
@@ -118,9 +118,13 @@ internal sealed record TopviewCatalog(List<TopviewRow> Rows,string State)
         if(tables!=2) throw new InvalidDataException();
         List<TopviewRow> result=[];
         long bytes=0;
-        Query("""
+        bool named=false;
+        Query("SELECT count(*) FROM pragma_table_info('l1_index') WHERE name='name'",s=>
+            named=sqlite3_column_double(s,0)==1);
+        string title=named?"a.name":"NULL";
+        Query($"""
             SELECT a.vcid,a.catalog_type,a.bbox_x0,a.bbox_y0,a.bbox_x1,a.bbox_y1,
-                   a.size_x,a.size_y,a.z_min,a.z_max,b.edges_blob
+                   a.size_x,a.size_y,a.z_min,a.z_max,b.edges_blob,{title}
               FROM l1_index AS a LEFT JOIN l2_vectors AS b
               USING (vcid,revision,detailed_revision)
             """,s=>
@@ -148,7 +152,9 @@ internal sealed record TopviewCatalog(List<TopviewRow> Rows,string State)
                 throw new InvalidDataException();
             byte[] blob=new byte[len];
             Marshal.Copy(sqlite3_column_blob(s,10),blob,0,len);
-            result.Add(new(key,type,size,(lo+hi)*.5,bottom,height,blob));
+            string name=sqlite3_column_type(s,11)==3&&sqlite3_column_bytes(s,11) is >0 and <=256?Str(11):"";
+            if(name.Length>100||name.Any(char.IsControl))name="";
+            result.Add(new(key,type,size,(lo+hi)*.5,bottom,height,blob,name));
         });
         return new(result,result.Count==0?"EMPTY_DATABASE":"INDEXED");
     }

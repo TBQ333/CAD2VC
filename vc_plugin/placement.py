@@ -43,6 +43,12 @@ def pose_for(row):
         ox,oy,oz = offset
         c,s=math.cos(math.radians(eq["yawDeg"])),math.sin(math.radians(eq["yawDeg"]))
         origin = (x-c*ox+s*oy,y-s*ox-c*oy,row["zMinMm"]-oz)
+    elif row.get("role") == "equipment_proxy":
+        if row.get("representation") != "C" or row.get("status") != "USER_CONFIRMED":
+            raise HostUnsupported("proxy requires family confirmation")
+        x, y, angle = row["proxyPose"]
+        c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+        origin = (x, y, row["zMinMm"])
     else:
         c,s=1.0,0.0
         x,y = row["polygonMm"][0] if "polygonMm" in row else row["circleMm"]["centerMm"]
@@ -124,6 +130,8 @@ class Placement:
             bodies += 1
             role = item.record["role"]
             groups.add(item.group)
+            if role == "equipment" and item.record.get("representation", "").startswith("B"):
+                role = "equipment_similar"
             if role == "fence_post":
                 continue  # A post is a managed part, not an extra fence span.
             if role in ("lintel", "sill"):

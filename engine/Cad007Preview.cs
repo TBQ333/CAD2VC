@@ -91,14 +91,16 @@ internal sealed partial class Assembly3d
         foreach(var (id,_,_) in owners)
             if(!blocked.Contains(id)) structural.Add(id);
         foreach(var w in r.Walls)
-            if(structural.Contains(w.Id)&&(w.SourceKind is "medial_axis_double" or "hatch_solid" or "wide_polyline") &&
-               groups.TryGetValue(w.GroupId,out var g)&&g.Kind=="wall_partition"&&
-               g.Evidence.Contains("measured_common_support")&&g.Evidence.Contains("height_unconfirmed"))
+            if(structural.Contains(w.Id)&&groups.TryGetValue(w.GroupId,out var g)&&
+                ((w.SourceKind is "medial_axis_double" or "hatch_solid" or "wide_polyline")&&g.Kind=="wall_partition"&&
+                 g.Evidence.Contains("measured_common_support")&&g.Evidence.Contains("height_unconfirmed")||
+                 w.SourceKind=="single_line_room"&&g.Kind=="wall_loop"&&g.Evidence.Contains("explicit_room_label")))
                 clear.Add(w.Id);
         foreach(var c in r.Columns)
             if(structural.Contains(c.Id)&&groups.TryGetValue(c.GroupId,out var g)&&g.Kind=="column_grid"&&
-               g.Evidence.Contains("non_collinear_lattice")&&g.Evidence.Contains("occupied_corners")&&
-               g.Evidence.Contains("rack_spacing_veto")) clear.Add(c.Id);
+               (g.Evidence.Contains("non_collinear_lattice")&&g.Evidence.Contains("occupied_corners")&&
+                g.Evidence.Contains("rack_spacing_veto")||c.Status=="VERIFIED"&&g.Evidence.Contains("frame_symbol")&&
+                g.Evidence.Contains("measured_abutment"))) clear.Add(c.Id);
         foreach(var f in r.Fences)
             if(structural.Contains(f.Id)&&groups.TryGetValue(f.GroupId,out var g)&&g.Kind=="fence_ring"&&
                g.Evidence.Contains("supported_boundary")&&g.Evidence.Contains("outside_dense_leaf_or_cluster")&&

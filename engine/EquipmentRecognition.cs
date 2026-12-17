@@ -12,10 +12,12 @@ internal static class EquipmentRecognition
         TopviewRow physicalModel,int physicalQuarter);
     static Decision No(string why)=>new(null,"unknown",why);
 
-    public static void Run(Result r,string? database,bool sourceClean)
+    public static TopviewCatalog Run(Result r,string? database,bool sourceClean)
     {
-        if(r.Source.DeviceOccurrences.Count==0) return;
-        Recognize(r,TopviewCatalog.Read(database),sourceClean);
+        if(r.Source.DeviceOccurrences.Count==0)return new([],"NO_OCCURRENCES");
+        var catalog=TopviewCatalog.Read(database);
+        Recognize(r,catalog,sourceClean);
+        return catalog;
     }
 
     internal static void Recognize(Result r,TopviewCatalog catalog,bool sourceClean,

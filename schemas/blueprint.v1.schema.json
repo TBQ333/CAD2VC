@@ -153,6 +153,37 @@
         }
       }
     },
+    "equipmentReview": {
+      "type": "array", "maxItems": 64,
+      "description": "Optional explicit choices. A CAD footprint authorizes no catalog identity. A chosen rigid model must fit inside the reserved footprint. Reflections have separate keys.",
+      "items": {
+        "type": "object",
+        "required": ["groupId","signature","observed","eligible","reflected","widthMm","depthMm","options"],
+        "properties": {
+          "groupId":{"type":"string"}, "signature":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "observed":{"type":"integer","minimum":1}, "eligible":{"type":"integer","minimum":1},
+          "reflected":{"type":"boolean"},
+          "widthMm":{"type":"number","minimum":300,"maximum":30000},
+          "depthMm":{"type":"number","minimum":300,"maximum":30000},
+          "options":{
+            "type":"array","maxItems":3,
+            "items":{
+              "type":"object",
+              "required":["catalogId","name","category","quarterTurn","sizeMm","originToCenterMm","outlineScore"],
+              "properties":{
+                "catalogId":{"type":"string","pattern":"^[a-zA-Z0-9_.:{}-]{1,128}$"},
+                "name":{"type":"string","minLength":1,"maxLength":100},
+                "category":{"type":"string"},
+                "quarterTurn":{"type":"integer","minimum":0,"maximum":3},
+                "sizeMm":{"type":"array","items":{"type":"number","exclusiveMinimum":0},"minItems":3,"maxItems":3},
+                "originToCenterMm":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                "outlineScore":{"type":"number","minimum":0.5,"maximum":1}
+              }
+            }
+          }
+        }
+      }
+    },
     "equipment": {
       "type": "array",
       "items": {

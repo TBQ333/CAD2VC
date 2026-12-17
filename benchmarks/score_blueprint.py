@@ -63,7 +63,8 @@ def _type(value, name):
 def _schema(value, rule, path="$"):
     """All declarative keywords present in the version-pinned CAD2VC schema."""
     known = {"$schema", "$id", "title", "description", "type", "required", "properties",
-             "items", "minItems", "maxItems", "minimum", "maximum", "enum", "const"}
+             "items", "minItems", "maxItems", "minimum", "maximum", "enum", "const",
+             "additionalProperties", "minLength", "maxLength", "pattern", "exclusiveMinimum"}
     if set(rule) - known:
         raise ValidationError(f"{path}: unsupported schema keyword: {sorted(set(rule) - known)}")
     if "type" in rule:
@@ -77,6 +78,11 @@ def _schema(value, rule, path="$"):
     if isinstance(value, dict):
         if missing := set(rule.get("required", ())) - set(value):
             raise ValidationError(f"{path}: missing fields {sorted(missing)}")
+        if "additionalProperties" in rule:
+            if type(rule["additionalProperties"]) is not bool:
+                raise ValidationError(f"{path}: unsupported additional property schema")
+            if not rule["additionalProperties"] and set(value) - set(rule.get("properties", {})):
+                raise ValidationError(f"{path}: unexpected field")
         for key, sub_rule in rule.get("properties", {}).items():
             if key in value:
                 _schema(value[key], sub_rule, f"{path}.{key}")
@@ -86,6 +92,13 @@ def _schema(value, rule, path="$"):
         if "items" in rule:
             for index, item in enumerate(value):
                 _schema(item, rule["items"], f"{path}[{index}]")
+    if isinstance(value, str):
+        if not rule.get("minLength", 0) <= len(value) <= rule.get("maxLength", math.inf):
+            raise ValidationError(f"{path}: wrong string length")
+        if "pattern" in rule and re.search(rule["pattern"], value) is None:
+            raise ValidationError(f"{path}: invalid format")
+    if _number(value) and value <= rule.get("exclusiveMinimum", -math.inf):
+        raise ValidationError(f"{path}: below exclusive bound")
     if _number(value) and not rule.get("minimum", -math.inf) <= value <= rule.get("maximum", math.inf):
         raise ValidationError(f"{path}: number exceeds schema bounds")
 

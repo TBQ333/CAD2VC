@@ -458,7 +458,11 @@ class VcHost:
         ref=self._new(world,world.createComponent)
         try:
             self.set_visible(world,ref,False)
-            feat=ref.RootFeature.create(self.features.vcFeatureType.GEOMETRY,"CAD2VC Envelope")
+            label = "CAD2VC Envelope"
+            if row.get("role") == "equipment_proxy":
+                label = "CAD2VC C 占位 {} {}".format(row["groupId"], row["ownerId"])
+                ref.Name = label
+            feat=ref.RootFeature.create(self.features.vcFeatureType.GEOMETRY,label)
             g=feat.Geometry
             mesh=g.createGeometrySet(self.geometry.vcGeometrySetType.TRIANGLE_SET)
             ids=[mesh.addPoint(self.core.vcVector.new(*point)) for point in points]

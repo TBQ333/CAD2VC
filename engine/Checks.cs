@@ -248,6 +248,7 @@ internal static class Checks
         NetworkChecks.Run();
         Assembly3d.CheckDimensions();
         DividerChecks.Run();
+        ReviewChecks.Run();
         Console.WriteLine($"PASS total={count}");
         return 0;
     }

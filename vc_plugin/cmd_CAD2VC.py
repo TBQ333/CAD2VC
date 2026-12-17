@@ -70,7 +70,7 @@ class _RunLog:
     def progress(self, s, host):
         state, stage = s.state, ""
         done = total = 0
-        if state in ("READING", "PLACING"):
+        if state in ("READING", "PLACING", "INDEXING"):
             stage = s.status_stage
         if state == "PLACING":
             done, total = s.placement.stage_progress
@@ -147,6 +147,54 @@ class _Timer:
         self.native.stop()
 
 
+def _saved_key(family, code):
+    # Bind a reusable choice to the exact rigid option, including the
+    # signed orientation and anchor. Never reuse a numeric list position.
+    import hashlib
+    import json
+    if code == "C":
+        return "C"
+    model = family["options"][int(code[1])-1]
+    data = {k:model[k] for k in ("catalogId", "category", "originToCenterMm", "sizeMm")}
+    data["turn"] = (model["quarterTurn"]+2*int(code.endswith("R"))) % 4
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",",":")).encode()).hexdigest()
+
+
+def _reused(families, remembered):
+    choices = {}
+    for group, family in families.items():
+        old = remembered.get(family["signature"])
+        if not old:
+            continue
+        available = ["C"] + ["B"+str(i+1)+r for i in range(len(family["options"])) for r in ("","R")]
+        for code in available:
+            if old == _saved_key(family, code):
+                choices[group] = code
+                break
+    return choices
+
+
+def _selection(text, current, pending, remembered):
+    import re
+    from vc_plugin.blueprint import require
+    raw = text.strip().upper()
+    require(0 < len(raw) <= 2048, "SELECT_FAMILIES")
+    if raw == "全部C":
+        result = dict.fromkeys(pending, "C")
+    elif raw == "复用":
+        result = _reused(pending, remembered)
+    elif re.fullmatch(r"C|B[1-3]R?", raw):
+        result = {current:raw}
+    else:
+        result = {}
+        for token in re.split(r"[\s,，]+", raw):
+            match = re.fullmatch(r"(G[0-9]+)=(C|B[1-3]R?)", token)
+            require(match and match[1] not in result, "SELECT_FAMILIES")
+            result[match[1]] = match[2]
+    require(result and all(key in pending for key in result), "SELECT_FAMILIES")
+    return result
+
+
 class Panel:
     def __init__(self, root, app):
         from vc_plugin.blueprint import ContractError, safe_path
@@ -163,6 +211,8 @@ class Panel:
         self.panel.Title = TITLE
         self._buttons, self._bindings = [], []
         self._fields = {}
+        self._review_bp = None
+        self._committed, self._mapping, self._families, self._dividers, self._queue = {}, {}, {}, {}, []
         self._view_token = object()
         self._overview_bp = self._preview_bp = None
         self._overview_key = self._overview_text = None
@@ -181,15 +231,18 @@ class Panel:
         self.panel.setOnCancel(self._close_callback)
         for key, label, value in (
                 ("drawing", "原始 DWG/DXF 本机路径", ""),
+                ("status", "CAD2VC 状态", "就绪，请填原始图纸路径"),
+                ("overview", "组与问题摘要", ""),
+                ("queue", "待核对范围", ""),
                 ("heights", "墙高,柱高,栏高,门净高 (mm)", "{wall},{column},{fence},{door}".format(**profile)),
                 ("widths", "占位高,单线墙厚 (mm)", "{proxy},{singleWidth}".format(**profile)),
-                ("topview", "可选顶视库覆盖（空白优先包内库）", ""),
-                ("assets", "本机资产索引 JSON（留空读缓存，不扫盘）", ""),
-                ("group", "结构组 ID（确认或撤销）", ""),
+                ("group", "当前组 ID（确认或撤销）", ""),
+                ("review", "组内方案与方向", ""),
+                ("option", "设备方案 B1 / C / 全部C / 复用", ""),
+                ("preview", "安全预览与默认高度", self.session.preview_summary()),
                 ("issue", "问题号（相机与局部 SVG）", ""),
-                ("status", "CAD2VC 状态", "就绪；请填原始图纸路径"),
-                ("overview", "组与问题摘要", ""),
-                ("preview", "安全预览与默认高度", self.session.preview_summary())):
+                ("topview", "可选顶视库覆盖（空白优先包内库）", ""),
+                ("assets", "本机资产索引 JSON（留空读缓存，不扫盘）", "")):
             p = cmd.Properties[label]
             if p is None:
                 p = cmd.Properties.create(vc.vcPropertyType.STRING, label)
@@ -199,7 +252,13 @@ class Panel:
                 ("分析图纸（只读）", lambda:self.scan(False)),
                 ("一键安全布置", self.auto),
                 ("一键布置全部安全预览结构（墙+柱+围栏）", lambda: self.scan(False, preview=True)),
-                ("确认所填预览组", lambda:self.session.confirm_group(self.value("group"))),
+                ("下一组", lambda:self._focus(1)),
+                ("上一组", lambda:self._focus(-1)),
+                ("看本组图与模型朝向", self._view_group),
+                ("确认设备方案（R 反向）", self._review_choices),
+                ("确认本组结构或隔栏", lambda:self.session.confirm_group(self.value("group").upper())),
+                ("批量确认全部开口隔栏", self.session.confirm_dividers),
+                ("记住已摆设备的选型", self._save_choices),
                 ("撤销所填结构组", lambda:self.session.undo_group(self.value("group"))),
                 ("导航所填问题", lambda:self.session.pick_issue(self.value("issue"))),
                 ("打开所填问题的 15m 切片", lambda:self.session.pick_issue(self.value("issue"), True)),
@@ -213,6 +272,8 @@ class Panel:
                 notice = None
                 try:
                     result = action()
+                    if text == "记住已摆设备的选型":
+                        notice = "已记住 {} 组，下次填“复用”并确认".format(result)
                     if text == "保存尺寸为本机默认":
                         notice = "已记住尺寸，下次分析时采用"
                     if text == "清除本会话托管对象":
@@ -256,6 +317,17 @@ class Panel:
             "UNDO_DEPENDENCY_CLEAR_ALL": "本组与其他托管组共用结构，请一键清场",
             "SELECT_DWG_OR_DXF": "请填写原始 DWG 或 DXF 路径",
             "SESSION_BUSY": "任务进行中，请先取消或等待完成",
+            "SELECT_FAMILIES": "请选择未摆组，填写 B1、B1R、C、全部C、复用或 G1=C,G2=B1",
+            "NO_COMMITTED_CHOICES": "请先完成至少一组设备布置",
+            "MAPPING_UNAVAILABLE": "本机选型记录不可用，未覆盖原文件",
+            "MODEL_UNAVAILABLE": "当前组无此型号，请看本组图或填 C",
+            "EXPLICIT_MODEL_CHOICE_REQUIRED": "这是设备组，请填方案后点击确认设备方案",
+            "NO_SIMILAR_LOCAL_ASSET": "本机无法核验所选模型，可改选型号或用 C 占位",
+            "CATALOG_ASSET_UNAVAILABLE": "VC 模型与核验记录不符，已停止该批",
+            "BLUEPRINT_REQUIRED": "请先分析图纸或执行一键安全布置",
+            "GROUP_ALREADY_PLACED": "本组已摆放，改选前请先撤销本组",
+            "NO_SLICE": "此编号没有局部图，请用可复核的组或问题号",
+            "NO_PENDING_DIVIDERS": "没有可确认的未摆工位隔栏",
             "DIMENSION_FORMAT": "请分别填入 4 个和 2 个整数，用逗号分开，单位 mm",
             "DIMENSION_RANGE": "尺寸超出有效范围，请检查毫米数值",
             "DOOR_ABOVE_WALL": "门洞默认净高不能超过墙高",
@@ -305,12 +377,133 @@ class Panel:
         if self.session.blueprint is None:
             self.session.dimensions = value
 
+    def _remembered(self):
+        import json
+        import re
+        try:
+            path = self._workspace()/"equipment-choices.v1.json"
+            if not path.exists():
+                return {}
+            with self._safe(path).open("rb") as f:
+                data = f.read(1024*1024+1)
+            if len(data) > 1024*1024:
+                raise ValueError()
+            mapping = json.loads(data)
+            if (not isinstance(mapping, dict) or len(mapping) > 4096 or
+                    not all(isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",k)
+                            and re.fullmatch("[0-9a-f]{64}|C",v) for k,v in mapping.items())):
+                raise ValueError()
+            return mapping
+        except (ValueError, RecursionError, OSError):
+            raise self._err("MAPPING_UNAVAILABLE") from None
+
+    def _save_choices(self):
+        import json
+        import tempfile
+        self.session._ready()
+        choices = self.session.choices
+        if not choices:
+            raise self._err("NO_COMMITTED_CHOICES")
+        mapping = self._remembered()
+        for key, code in choices.items():
+            family = self._families[key]
+            mapping[family["signature"]] = _saved_key(family, code)
+        if len(mapping) > 4096:
+            raise self._err("MAPPING_UNAVAILABLE")
+        home = self._workspace()
+        target = home/"equipment-choices.v1.json"
+        with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=home, delete=False) as f:
+            json.dump(mapping, f, sort_keys=True)
+        os.replace(f.name, target)
+        self._mapping = mapping
+        self._focus()
+        return len(choices)
+
+    def _pending(self):
+        return {g:f for g, f in self._families.items() if g not in self.session.choices}
+
+    def _focus(self, move=0):
+        if not self._queue:
+            self._set("review", "当前无可确认的设备或隔栏")
+            return
+        gid = self.value("group").upper()
+        index = self._queue.index(gid) if gid in self._queue else 0
+        gid = self._queue[(index+move) % len(self._queue)]
+        self._set("group", gid)
+        if move:
+            self._set("option", "")
+        if gid in self._families:
+            f = self._families[gid]
+            tag = "镜像" if f["reflected"] else "正向"
+            text = "{} · {}件 {} · {:.0f}×{:.0f} mm".format(gid, f["eligible"], tag, f["widthMm"], f["depthMm"])
+            if gid in self.session.choices:
+                text += " · 已摆 " + self.session.choices[gid]
+            elif gid in _reused({gid:f}, self._mapping):
+                text += " · 已存 " + _reused({gid:f}, self._mapping)[gid]
+            for n, m in enumerate(f["options"], 1):
+                text += "  B{} {}".format(n, m["name"])
+            text += "  C 占位"
+        else:
+            text = "{} · 开口隔栏 {} 段，先核对物流缺口".format(gid, self._dividers[gid])
+        self._set("review", text)
+
+    def _view_group(self):
+        bp = self.session.blueprint
+        if bp is None:
+            raise self._err("BLUEPRINT_REQUIRED")
+        self.session._ready()
+        gid = self.value("group").upper()
+        if gid in self._queue:
+            self._focus()
+        self.session.opener(bp.slice(gid))
+
+    def _review_choices(self):
+        pending = self._pending()
+        choices = _selection(self.value("option"), self.value("group").upper(), pending, self._mapping)
+        self._record("REVIEW_CHOICE", families=len(choices), models=sum(c!="C" for c in choices.values()))
+        return self.session.confirm_equipment(choices, self.value("assets"))
+
+    def _update_review(self, bp):
+        if self._review_bp is bp:
+            if bp is not None and self._committed != self.session.choices:
+                self._committed = self.session.choices.copy()
+                self._set("option", "")
+                if self.value("group") in self._queue:
+                    self._focus()
+            return
+        self._review_bp = bp
+        self._committed = self.session.choices.copy()
+        self._families = bp.review_families if bp else {}
+        groups = bp.groups if bp else {}
+        self._dividers = {g:groups[g]["memberCount"] for g in bp.divider_groups()} if bp else {}
+        self._queue = [*self._families, *self._dividers]
+        self._set("group", self._queue[0] if self._queue else "")
+        self._set("option", "")
+        self._set("issue", "")
+        self._mapping = {}
+        if bp is None:
+            self._set("review", "")
+            self._set("queue", "")
+            return
+        if self._families:
+            try:
+                self._mapping = self._remembered()
+            except self._err:
+                self._record("MAPPING_UNAVAILABLE")
+        red = [k for k,i in bp.issues.items() if i["severity"] == "RED"]
+        if red:
+            self._set("issue", red[0])
+        self._set("queue", "设备 {} 组 {} 件 · 隔栏 {} 组 {} 段 · 待查 {} 项".format(
+            len(self._families), sum(f["eligible"] for f in self._families.values()),
+            len(self._dividers), sum(self._dividers.values()), len(red)))
+        self._focus()
+
     def scan(self, auto, *, preview=False):
         drawing = self.value("drawing")
         if not drawing:
             raise self._err("SELECT_DWG_OR_DXF")
         home = self._workspace()
-        if self.session.state not in ("READING", "PLACING", "CANCELLING"):
+        if self.session.state not in ("READING", "PLACING", "CANCELLING", "INDEXING"):
             self._log = _RunLog(home / "last_run.log", self._safe)
             self._record("CLICK_PREVIEW" if preview else ("CLICK_AUTO" if auto else "CLICK_ANALYSE"))
         self.session.dimensions = self._profile()
@@ -383,6 +576,8 @@ class Panel:
             text = "已布置：墙 {} / 柱 {} / 围栏 {} / 门洞 {} / 设备 {}（本会话已提交）".format(
                 counts.get("wall_body", 0), counts.get("column", 0), counts.get("fence_panel", 0),
                 counts.get("opening", 0), counts.get("equipment", 0))
+            if counts.get("equipment_similar") or counts.get("equipment_proxy"):
+                text += " · 相似 B {} / 占位 C {}".format(counts.get("equipment_similar", 0), counts.get("equipment_proxy", 0))
             if bodies:
                 text += "；共 {} 个托管实体，门洞仅计已装配开口".format(bodies)
             if placed is None:
@@ -423,7 +618,7 @@ class Panel:
         except Exception:
             managed = None
             self._record("MANAGED_RECEIPT_UNAVAILABLE", once=True)
-        if state == "READING":
+        if state in ("READING", "INDEXING"):
             status = "后台分析中 · " + s.status_stage
         elif state == "PLACING":
             done, total = s.placement.stage_progress
@@ -443,6 +638,8 @@ class Panel:
             self._record("PANEL_READBACK", once=True)
         bp = s.blueprint
         self._set("overview", self._overview(bp, managed))
+        if "queue" in self._fields:
+            self._update_review(bp)
         if state != "PLACING" or self._preview_bp is not bp:
             self._set("preview", s.preview_summary())
             self._preview_bp = bp

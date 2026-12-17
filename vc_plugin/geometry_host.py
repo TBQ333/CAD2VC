@@ -17,6 +17,12 @@ def mesh_for(row,origin):
     circle=row.get("circleMm")
     if circle is None:
         polygon=[(x-ox,y-oy) for x,y in row["polygonMm"]]
+        if row.get("role") == "equipment_proxy":
+            # Mesh points are in the right-handed INSERT frame. The world
+            # pose carries the yaw, just as for an actual catalog component.
+            a = math.radians(row["proxyPose"][2])
+            c, s = math.cos(a), math.sin(a)
+            polygon = [(x*c+y*s, y*c-x*s) for x,y in polygon]
     else:
         x,y=circle["centerMm"]
         radius=circle["radiusMm"]

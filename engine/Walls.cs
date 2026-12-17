@@ -232,7 +232,11 @@ internal sealed partial class Spatial
             }
             if(r.Walls.Count>before)
                 r.Groups.Add(new(id,"wall_loop","闭合房间边界",r.Walls.Count-before,
-                    ["bounded_face",kind,"assumed_width_and_height"],face.Ring[0].Mid));
+                    ["bounded_face",kind,"assumed_width_and_height",
+                     ..(plan.Review&&kind=="single_line_room"&&fragments.Length>=3&&
+                         fragments.Length==face.Ring.Count(s=>s.Id[0]!='~')&&
+                         fragments.All(w=>w.Edge.Length>=500)?
+                         new[]{"explicit_room_label"}:[])],face.Ring[0].Mid));
         }
     }
 
