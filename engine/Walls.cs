@@ -64,7 +64,11 @@ internal sealed partial class Spatial
         bool Veto(Seg s)
         {
             if(CoversSwing(s))return true;
-            if(devices.Query(s.Box.Grow(100)).Any(d=>d.Grow(50).Contains(s.Mid))) return true;
+            V center=s.Mid;
+            foreach(var d in devices.Query(Box.Of(center,center).Grow(50.001)))
+            {
+                if(!islandHull.TryGetValue(d,out var footprint)||Hull.Near(footprint,center,50))return true;
+            }
             return words.Query(s.Box.Grow(s.Width/2+30)).Any(t=>
                 (t.Transport||t.Mark||t.Opening=="window")&&s.Dist(t.At)<=s.Width/2+30)||
                 forbidden.Query(s.Box).Any(face=>face.Inside(s.Mid));

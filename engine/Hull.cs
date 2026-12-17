@@ -20,6 +20,25 @@ internal static class Hull
 
     public static V[] Corners(Box b)=>[b.Min,new(b.Max.X,b.Min.Y),b.Max,new(b.Min.X,b.Max.Y)];
 
+    // Counter-clockwise convex footprints. The box is only an index
+    // bound. Distances to edges and vertices must remain invariant under
+    // rotation, including near a corner of a thin transport assembly.
+    public static bool Near(V[] polygon,V point,double margin)
+    {
+        if(polygon.Length<3)return true;
+        bool inside=true;
+        for(int i=0;i<polygon.Length;i++)
+        {
+            V a=polygon[i],edge=polygon[(i+1)%polygon.Length]-a,offset=point-a;
+            double d=edge.Dot(edge);
+            if(d<1e-14)continue;
+            if(edge.Cross(offset)<0)inside=false;
+            double t=Math.Clamp(offset.Dot(edge)/d,0,1);
+            if((offset-edge*t).Length<=margin+1e-7)return true;
+        }
+        return inside;
+    }
+
     public static double Distance(Seg a,Seg b)
     {
         var off=b.A-a.A;
