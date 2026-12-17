@@ -283,6 +283,7 @@ class Blueprint:
         self._volumes = _index(_rows(asm, "volumes", 200000))
         self._segments = _index(_rows(asm, "fenceSegments", 200000))
         self._validate_assembly()
+        self._column_jambs()
         self._validate_structural_clearances(data)
         self._check_review(data)
         if asm["automatic3dPlacementAllowed"]:
@@ -290,13 +291,80 @@ class Blueprint:
             require(any(r["status"] == "VERIFIED" for r in self._volumes.values()),
                     "AUTOMATIC_EMPTY_CONTRADICTION")
 
+    def _column_jambs(self):
+        """Check only the linked opening, its prism and its two finished bearing faces."""
+        from collections import defaultdict
+        doors = {i: r for i, r in self._owners.items() if self._kinds[i] == "openings" and "columnJambDepthMm" in r}
+        if not doors:
+            return
+        parts, holes = defaultdict(list), defaultdict(list)
+        for v in self._volumes.values():
+            parts[v["ownerId"]].append(v)
+        for v in _rows(self._assembly, "apertures"):
+            holes[_id(v.get("ownerId"))].append(v)
+        top = self.dimensions["wall"]
+        tol = .020001
+        for key, door in doors.items():
+            x, y = door["centerMm"]
+            u, v = door["axisMm"]
+            a, b = door["clearWidthMm"] / 2, door["columnJambDepthMm"] / 2
+            height = door["clearHeightMm"]
+            require(a >= 400-.000001 and abs(math.hypot(u, v)-1) < .000001 and
+                    height == self.dimensions["door"] and abs(door["grossWidthMm"]-a*2) <= tol,
+                    "COLUMN_JAMB_DIMENSIONS")
+
+            def local(point):
+                i, j = _xy(point)
+                return (i-x)*u+(j-y)*v, (j-y)*u-(i-x)*v
+
+            def supported(item, sign):
+                if item["zMinMm"] > tol or item["zMaxMm"] < top-tol:
+                    return False
+                points = [local(p) for p in item.get("polygonMm", ())]
+                if not points or any(t*sign < a-tol for t, _ in points):
+                    return False
+                for k, (s, z) in enumerate(points):
+                    t, w = points[k-1]
+                    if (max(abs(s*sign-a), abs(t*sign-a)) <= tol and
+                            min(z, w) <= -b+tol and max(z, w) >= b-tol):
+                        return True
+                return False
+
+            def prism(item, low, high):
+                polygon = item.get("polygonMm")
+                if (not isinstance(polygon, list) or len(polygon) != 4 or
+                        item.get("zMinMm") != low or item.get("zMaxMm") != high):
+                    return False
+                corners = [local(p) for p in polygon]
+                return (all(any(abs(t-i) <= tol and abs(w-j) <= tol for t, w in corners)
+                            for i in (-a, a) for j in (-b, b)) and
+                        all(abs(t-corners[k-1][0]) <= tol or abs(w-corners[k-1][1]) <= tol
+                            for k, (t, w) in enumerate(corners)))
+
+            first, second = door["hostId"], door["peerHostId"]
+            require(any(supported(s, -1) for s in parts[first]) and
+                    len(parts[second]) == 1 and supported(parts[second][0], 1), "COLUMN_JAMB_CONTACT")
+            require(len(holes[key]) == 1 and holes[key][0].get("hostId") == first and
+                    holes[key][0].get("peerHostId") == second and holes[key][0].get("kind") == "swing_door" and
+                    prism(holes[key][0], 0, height), "COLUMN_JAMB_APERTURE")
+            require((height == top and not parts[key]) or
+                    (height < top and len(parts[key]) == 1 and parts[key][0]["role"] == "lintel" and
+                     prism(parts[key][0], height, top)), "COLUMN_JAMB_LINTEL")
+
     def _opening(self, row):
         kind = row.get("kind")
         require(kind in ("swing_door", "rolling_door", "sliding_door", "open_passage", "window",
                          "safety_gate", "light_curtain", "conveyor_pass_through"), "OPENING_KIND")
         role = "fences" if kind == "safety_gate" else "walls"
         first, second = _id(row.get("hostId")), _id(row.get("peerHostId"))
-        require(first != second and self._kinds.get(first) == self._kinds.get(second) == role, "OPENING_HOST")
+        if "columnJambDepthMm" in row:
+            require(kind == "swing_door" and row["status"] == "VERIFIED" and self._has_profile and
+                    self._kinds.get(first) == "walls" and self._kinds.get(second) == "columns" and
+                    self._owners[second].get("shape") == "rect" and row.get("postAnchorsMm") is None,
+                    "COLUMN_JAMB_HOST")
+            _number(row["columnJambDepthMm"], lower=79.98, upper=550.02)
+        else:
+            require(first != second and self._kinds.get(first) == self._kinds.get(second) == role, "OPENING_HOST")
         if row["status"] == "VERIFIED":
             require(self._owners[first]["status"] == self._owners[second]["status"] == "VERIFIED", "OPENING_HOST_STATUS")
         _xy(row.get("centerMm"))

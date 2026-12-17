@@ -143,6 +143,9 @@
         "properties": {
           "id": { "type": "string" },
           "hostId": { "type": "string" },
+          "peerHostId": { "type": "string" },
+          "columnJambDepthMm": { "type": "number", "minimum": 79.98, "maximum": 550.02,
+            "description": "Verified measured swing only. The oriented axis runs from a cut wall face to a rectangular column face. Both faces span the complete jamb depth and wall height." },
           "kind": { "type": "string", "enum": ["swing_door", "rolling_door", "sliding_door", "open_passage", "window", "safety_gate", "light_curtain", "conveyor_pass_through"] },
           "centerMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
           "clearWidthMm": { "type": "number", "minimum": 100 },

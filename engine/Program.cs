@@ -98,6 +98,18 @@ internal static class Program
     {
         var p=r.Source;
         var b=p.Extents;
+        object OpeningJson(Result.Opening o)
+        {
+            var value=new{id=o.Id,hostId=o.HostId,status=o.Status,kind=o.Kind,centerMm=o.Center.XY,
+                clearWidthMm=o.Width,grossWidthMm=o.Gross,clearHeightMm=o.Height??p.Dimensions.Door,sillHeightMm=o.Sill,
+                axisMm=o.Axis.XY,peerHostId=o.Peer,postAnchorsMm=o.PostAnchors?.Select(x=>x.XY).ToArray(),functionalSafety="NOT_ASSESSED",sourceIds=o.Sources,
+                assumptionNote=o.Height.HasValue?"planar aperture bound; physical height and safety not assessed":
+                    "planar aperture bound; height assumed; 3D clearance and safety not assessed"};
+            if(!r.ColumnJambDepth.TryGetValue(o.Id,out var thickness))return value;
+            var entry=JsonSerializer.SerializeToNode(value)!;
+            entry["columnJambDepthMm"]=thickness;
+            return entry;
+        }
         return new
         {
             schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.3.1",units="mm",
@@ -121,11 +133,7 @@ internal static class Program
             fences=r.Fences.Select(f=>new{id=f.Id,groupId=f.GroupId,status=f.Status,startMm=f.Edge.A.XY,endMm=f.Edge.B.XY,
                 heightMm=p.Dimensions.Fence,keepStartPost=f.First,keepEndPost=f.Last,enclosedIslandId=f.Island,sourceIds=new[]{f.Edge.Id},
                 assumptionNote="height assumed"}),
-            openings=r.Openings.Select(o=>new{id=o.Id,hostId=o.HostId,status=o.Status,kind=o.Kind,centerMm=o.Center.XY,
-                clearWidthMm=o.Width,grossWidthMm=o.Gross,clearHeightMm=o.Height??p.Dimensions.Door,sillHeightMm=o.Sill,
-                axisMm=o.Axis.XY,peerHostId=o.Peer,postAnchorsMm=o.PostAnchors?.Select(x=>x.XY).ToArray(),functionalSafety="NOT_ASSESSED",sourceIds=o.Sources,
-                assumptionNote=o.Height.HasValue?"planar aperture bound; physical height and safety not assessed":
-                    "planar aperture bound; height assumed; 3D clearance and safety not assessed"}),
+            openings=r.Openings.Select(OpeningJson),
             equipment=r.Equipment.Select(e=>e.Json()),
             equipmentReview=r.ReviewFamilies.Select(f=>f.Json()),
             issues=r.Issues.Select(i=>new{id=i.Id,code=i.Code,summary=i.Detail==null?i.Code:i.Code+": "+i.Detail,

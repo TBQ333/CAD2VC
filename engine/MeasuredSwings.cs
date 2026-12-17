@@ -101,6 +101,11 @@ internal sealed partial class Spatial
         plan.Info("MEASURED_SWING_CLEAR",measuredSwings.Count);
         swingIndex=new(measuredSwings,s=>s.Span.Box.Grow(s.Span.Width*.5));
         r.DoorMotion=new(measuredSwings.Select(s=>s.Motion),s=>s.Bounds);
+        if(plan.Review)foreach(var s in measuredSwings)
+        {
+            var ids=s.Leaves.SelectMany(l=>l.Lines.Append(l.Arc.Id)).Append(s.StartJamb.Id).Append(s.EndJamb.Id);
+            r.MeasuredJambs.Add(new(s.Span,s.Motion,ids.Distinct().ToArray()));
+        }
     }
 
     bool CoversSwing(Seg edge)
