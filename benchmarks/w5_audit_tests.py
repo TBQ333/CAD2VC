@@ -182,10 +182,10 @@ class ReleaseGate(unittest.TestCase):
     def test_009_rejects_missing_or_repeated_release_checks(self):
         from w5_eval import checked_counts
         old=b"PASS topology=21\nPASS total=68\nPASS cad007=20\nPASS cad008=52\n"
-        current=old+b"PASS cad009=104\n"
+        current=old+b"PASS cad009=143\n"
         digest="e"*64
-        self.assertEqual(checked_counts(digest,current,"009")["cad009SelftestCount"],104)
-        for bad in [old,current.replace(b"104",b"103"),current+b"PASS cad009=104\n",
+        self.assertEqual(checked_counts(digest,current,"009")["cad009SelftestCount"],143)
+        for bad in [old,current.replace(b"143",b"142"),current.replace(b"143",b"104"),current+b"PASS cad009=143\n",
                     current.replace(b"cad008=52",b"cad008=51")]:
             with self.assertRaises(ValueError):
                 checked_counts(digest,bad,"009")
