@@ -246,6 +246,8 @@ internal static class Checks
         Console.WriteLine($"PASS ownership={OwnershipChecks.Run()}");
         SwingChecks.Run();
         NetworkChecks.Run();
+        Assembly3d.CheckDimensions();
+        DividerChecks.Run();
         Console.WriteLine($"PASS total={count}");
         return 0;
     }

@@ -6,6 +6,20 @@
   "type": "object",
   "required": ["schemaVersion", "source", "units", "groups", "walls", "columns", "fences", "openings", "equipment", "issues"],
   "properties": {
+    "dimensionsMm": {
+      "type": "object",
+      "description": "Drawing defaults in millimetres. Explicit opening dimensions from source geometry take precedence. Door must not exceed wall height.",
+      "additionalProperties": false,
+      "required": ["wall","column","fence","door","proxy","singleWidth"],
+      "properties": {
+        "wall": {"type":"integer","minimum":1000,"maximum":60000},
+        "column": {"type":"integer","minimum":300,"maximum":60000},
+        "fence": {"type":"integer","minimum":400,"maximum":12000},
+        "door": {"type":"integer","minimum":500,"maximum":60000},
+        "proxy": {"type":"integer","minimum":50,"maximum":30000},
+        "singleWidth": {"type":"integer","minimum":50,"maximum":1200}
+      }
+    },
     "structuralPlanClear": {
       "description": "For all wall, column and fence owner IDs, true means the parameter plan has no known local hard obstruction, red group or held dependent material. False never authorizes placement. Does not verify surveyed dimensions or in-VC meshes.",
       "type": "object"

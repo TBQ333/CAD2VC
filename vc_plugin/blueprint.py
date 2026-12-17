@@ -37,6 +37,24 @@ def require(condition, code):
         raise ContractError(code)
 
 
+_PROFILE_BOUNDS = {"wall": (1000, 60000), "column": (300, 60000), "fence": (400, 12000),
+                   "door": (500, 60000), "proxy": (50, 30000), "singleWidth": (50, 1200)}
+DEFAULT_MM = dict(zip(_PROFILE_BOUNDS, (3000, 3000, 2000, 2100, 1600, 200)))
+
+
+def profile_mm(values):
+    if isinstance(values, str):
+        parts = [s.strip() for s in values.replace("，", ",").split(",")]
+        require(len(parts) == len(_PROFILE_BOUNDS) and all(re.fullmatch("[0-9]{1,5}", s) for s in parts),
+                "DIMENSION_FORMAT")
+        values = dict(zip(_PROFILE_BOUNDS, map(int, parts)))
+    require(isinstance(values, dict) and values.keys() == _PROFILE_BOUNDS.keys(), "DIMENSION_FORMAT")
+    for key, (low, high) in _PROFILE_BOUNDS.items():
+        require(type(values[key]) is int and low <= values[key] <= high, "DIMENSION_RANGE")
+    require(values["door"] <= values["wall"], "DOOR_ABOVE_WALL")
+    return {key: values[key] for key in _PROFILE_BOUNDS}
+
+
 def safe_path(path, *, directory=False):
     """Require an existing local path, not a link/junction/reparse point."""
     raw = os.fspath(path)
@@ -177,6 +195,8 @@ class Blueprint:
                 data.get("units") == "mm", "SCHEMA_VERSION")
         self.path = path
         self.digest = digest
+        self.dimensions = profile_mm(data.get("dimensionsMm", DEFAULT_MM))
+        self._has_profile = "dimensionsMm" in data
         self._source = src = data.get("source")
         require(isinstance(src, dict) and _sha(src.get("sha256")) and
                 src.get("coverage") in ("COMPLETE", "PARTIAL") and
@@ -238,6 +258,10 @@ class Blueprint:
                 self._opening(row)
             if kind == "equipment":
                 self._equipment(row)
+            if self._has_profile and kind in ("walls", "columns", "fences"):
+                require(row.get("heightMm") == self.dimensions[kind[:-1]], "OWNER_HEIGHT")
+                if kind == "walls" and row.get("sourceKind", "").startswith("single"):
+                    require(row.get("thicknessMm") == self.dimensions["singleWidth"], "OWNER_THICKNESS")
         self._assembly = asm = data.get("assembly3d")
         require(isinstance(asm, dict) and asm.get("version") == "assembly3d.v1" and
                 asm.get("scope") == "BLUEPRINT_PARAMETER_ENVELOPES" and
@@ -330,6 +354,15 @@ class Blueprint:
             lo = _number(part.get("zMinMm"))
             hi = _number(part.get("zMaxMm"))
             require(hi-lo > .001 and hi-lo < 1e6, "VOLUME_HEIGHT")
+            if self._has_profile and role != "equipment":
+                wall, column, fence = (self.dimensions[k] for k in ("wall", "column", "fence"))
+                if role == "wall_body":
+                    require(0 <= lo < hi <= wall and lo in (0, column) and hi in (column, wall), "WALL_HEIGHT")
+                elif role == "lintel":
+                    require(hi == wall, "LINTEL_HEIGHT")
+                elif role in ("column", "fence_post", "fence_panel"):
+                    expected = {"column": (0, column), "fence_post": (0, fence), "fence_panel": (100, fence-100)}
+                    require((lo, hi) == expected[role], "STRUCTURE_HEIGHT")
             poly, circle = part.get("polygonMm"), part.get("circleMm")
             require(("polygonMm" in part) != ("circleMm" in part), "VOLUME_KIND")
             if poly is not None:
@@ -647,12 +680,16 @@ class Blueprint:
             if not isinstance(evidence, list) or not all(isinstance(e, str) for e in evidence):
                 return False
             tags = set(evidence)
-            target = 2000 if kind == "fences" else 3000
+            target = self.dimensions[kind[:-1]]
             parts = by_owner[owner]
             if row.get("heightMm") != target or not parts:
                 return False
             for part in parts:
                 lo, hi = (100, target-100) if part["role"] == "fence_panel" else (0, target)
+                if kind == "walls" and self._has_profile:
+                    # A short embedded column can split a wall vertically.
+                    # All slices have already passed the profile checks.
+                    continue
                 if part["zMinMm"] != lo or part["zMaxMm"] != hi:
                     return False
             if kind == "columns":
@@ -699,7 +736,7 @@ class Blueprint:
                 if (row["status"] in ("ASSUMED_PREVIEW", "VERIFIED") and sourced(row, 2)
                         and abs(math.hypot(*row["axisMm"])-1) <= .001
                         and row["clearWidthMm"] >= minimum-.000001
-                        and all(p["zMaxMm"] <= 3000 for p in by_owner[owner])):
+                        and all(p["zMaxMm"] <= self.dimensions["wall"] for p in by_owner[owner])):
                     candidates.add(owner)
                 else:
                     blocked.add(owner)

@@ -93,7 +93,7 @@ internal sealed partial class Assembly3d
         for(int i=0;i<intrusions.Count;i++)intrusions[i]=(intrusions[i].Hole,Gate(intrusions[i].Solid));
     }
 
-    static bool ContainsWholeColumnMaterial(Body column,V[] wall)
+    bool ContainsWholeColumnMaterial(Body column,V[] wall)
     {
         if(column.ZMin>Floor||column.ZMax<WallTop) return false;
         if(column.Cylinder is {} circle)return wall.All(p=>p.Distance(circle.Center)<=circle.Radius+1e-7);

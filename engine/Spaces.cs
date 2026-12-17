@@ -74,6 +74,7 @@ internal sealed partial class Spatial
         var colIx=new Index<Result.Column>(r.Columns,s=>new(s.Shape.Center,s.Shape.Center));
         var reserved=new HashSet<(V,V)>();
         HashSet<string> assigned=[];
+        List<Face> bays=[];
 
         foreach(var face in faces.OrderBy(f=>f.Area))
         {
@@ -254,6 +255,7 @@ internal sealed partial class Spatial
                 {
                     foreach(var s in actual) markings.Add(s.Id);
                     plan.Info(veto?"FENCE_TRANSPORT_OR_MARK":device<0?"FENCE_HULL_OR_CLEARANCE":"FENCE_NO_WITNESS");
+                    if(plan.Review&&crossing&&!veto&&!marked&&!swinging&&!anchored&&bays.Count<4096)bays.Add(face);
                     r.Local("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid,"fence_ring");
                 }
                 continue;
@@ -281,6 +283,7 @@ internal sealed partial class Spatial
             foreach(var e in actual) roomEdges.Add(e.Id);
             rooms.Add((face,room?"single_line_room":"single_line_envelope"));
         }
+        ReviewDividers(bays,islandIx);
     }
 
     bool ArcVisit()

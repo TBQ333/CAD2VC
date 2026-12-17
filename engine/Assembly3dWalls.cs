@@ -2,7 +2,8 @@ namespace Cad2Vc;
 
 internal sealed partial class Assembly3d
 {
-    const double Floor=0, WallTop=3000; // shared blueprint.v1 parameter defaults (not measured heights)
+    const double Floor=0;
+    double WallTop=>r.Source.Dimensions.Wall;
 
     void Walls()
     {
@@ -143,13 +144,13 @@ internal sealed partial class Assembly3d
             var host=first.Edge; var peer=second.Edge;
             double width=Math.Min(host.Width,peer.Width);
             var p=Assembly3dGeometry.BoxPoly(o.Center,o.Axis,o.Width,width);
-            double bottom=o.Sill+(o.Height??2100);
+            double bottom=o.Sill+(o.Height??r.Source.Dimensions.Door);
             if(o.Sill>WallTop) {Miss("SILL_ABOVE_WALL");continue;}
             bool framed=r.Source.MeasuredFramedOpenings.TryGetValue(o.Id,out var span);
             if(framed||o.Gross-o.Width>Assembly3dGeometry.Tol)
             {
                 wallMaterial??=bodies.Where(b=>b.Role=="wall_body").ToLookup(b=>b.OwnerId,StringComparer.Ordinal);
-                if(!framed||o.Kind!="swing_door"||bottom>=WallTop||
+                if(!framed||o.Kind!="swing_door"||bottom<WallTop&&
                     !TryFramedLintel(o,span,host,peer,width,bottom,wallMaterial[o.HostId],wallMaterial[o.Peer],out p))
                 {
                     // Preserve local review evidence without linking an
@@ -168,7 +169,7 @@ internal sealed partial class Assembly3d
         if(heldFramed.Count>0)r.Openings.RemoveAll(o=>heldFramed.Contains(o.Id));
     }
 
-    static bool TryFramedLintel(Result.Opening opening,MeasuredFramedSpan span,Seg host,Seg peer,double width,double bottom,
+    bool TryFramedLintel(Result.Opening opening,MeasuredFramedSpan span,Seg host,Seg peer,double width,double bottom,
         IEnumerable<Body> hostSolids,IEnumerable<Body> peerSolids,out V[] lintel)
     {
         lintel=[];

@@ -17,7 +17,7 @@ internal static class Program
             Dictionary<string,string> options=[];
             for(int i=1;i<args.Length;i+=2)
             {
-                if(args[i] is not ("--input" or "--output" or "--svg-dir" or "--source-label" or "--topview-db")) throw new ArgumentException();
+                if(args[i] is not ("--input" or "--output" or "--svg-dir" or "--source-label" or "--topview-db" or "--profile-mm" or "--review")) throw new ArgumentException();
                 options.Add(args[i],args[i+1]);
             }
             string input=Path.GetFullPath(options["--input"]);
@@ -36,11 +36,20 @@ internal static class Program
             }
             var timer=Stopwatch.StartNew();
             string? topview=options.GetValueOrDefault("--topview-db");
-            var (plan,sha)=Decode.FilePlan(input,topview!=null);
+            var profile=Dimensions.Parse(options.GetValueOrDefault("--profile-mm"));
+            var mode=options.GetValueOrDefault("--review","off");
+            if(mode is not ("batch" or "off"))throw new ArgumentException();
+            var (plan,sha)=Decode.FilePlan(input,topview!=null||mode=="batch");
+            long decodeMs=timer.ElapsedMilliseconds;
+            plan.Dimensions=profile;
+            plan.Review=mode=="batch";
             var result=new Spatial(plan).Run();
+            long spatialMs=timer.ElapsedMilliseconds;
             EquipmentRecognition.Run(result,topview,!plan.HasFatalLoss&&
                 !result.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null));
+            long matchMs=timer.ElapsedMilliseconds;
             var assembly=new Assembly3d(result).Run();
+            long assemblyMs=timer.ElapsedMilliseconds;
             var bounds=plan.Extents;
             foreach(var (code,n) in plan.Loss) result.Warn(code,bounds.Mid,null,"RED",$"Count: {n}");
             if(result.Groups.Count==0) result.Warn("NO_STRUCTURAL_EVIDENCE",bounds.Mid);
@@ -58,6 +67,7 @@ internal static class Program
                     slices[key]=relative;
                 }
             }
+            Console.WriteLine($"timingMs decode={decodeMs} spatial={spatialMs-decodeMs} catalog={matchMs-spatialMs} assembly={assemblyMs-matchMs} slices={timer.ElapsedMilliseconds-assemblyMs}");
             object obj=Contract(result,sha,label,timer.Elapsed.TotalMilliseconds,slices,assembly);
             Atomic(output,JsonSerializer.SerializeToUtf8Bytes(obj));
             Console.WriteLine($"spatial_offline walls={result.Walls.Count} columns={result.Columns.Count} fences={result.Fences.Count} openings={result.Openings.Count} elapsedMs={timer.ElapsedMilliseconds} peakWorkingSet={Process.GetCurrentProcess().PeakWorkingSet64}");
@@ -66,7 +76,7 @@ internal static class Program
         catch(Exception ex)
         {
             // External files and reader errors can include raw drawing paths.
-            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] [--topview-db file] | selftest");
+            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] [--topview-db file] [--review batch] [--profile-mm wall,column,fence,door,proxy,singleWidth] | selftest");
             return 2;
         }
     }
@@ -90,6 +100,7 @@ internal static class Program
         return new
         {
             schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.3.1",units="mm",
+            dimensionsMm=p.Dimensions.Json(),
             source=new { fileName=alias,sha256=sha,entityCount=p.Count,elapsedMs=ms,insUnits=p.InsUnits,
                 boundsMm=new[]{b.Min.X,b.Min.Y,b.Max.X,b.Max.Y},coverage=!p.HasFatalLoss?"COMPLETE":"PARTIAL",
                 lossCounts=p.Loss,fatalLossCounts=p.Loss,infoCounts=p.InfoCounts,modelSpaceOnly=true, deviceIslands=p.Devices.Count },
@@ -101,16 +112,16 @@ internal static class Program
             groups=r.Groups.Select(g=>new{id=g.Id,kind=g.Kind,label=g.Label,status=g.Status,memberCount=g.MemberCount,
                 evidence=g.Evidence,svgSliceRelPath=paths.GetValueOrDefault(g.Id)}),
             walls=r.Walls.Select(w=>new{id=w.Id,groupId=w.GroupId,status=w.Status,startMm=w.Edge.A.XY,endMm=w.Edge.B.XY,
-                thicknessMm=w.Edge.Width,heightMm=3000,elevationMm=0,sourceKind=w.SourceKind,sourceIds=w.Sources,
+                thicknessMm=w.Edge.Width,heightMm=p.Dimensions.Wall,elevationMm=0,sourceKind=w.SourceKind,sourceIds=w.Sources,
                 assumptionNote=w.SourceKind.StartsWith("single")?"width, height and elevation assumed":"height and elevation assumed"}),
             columns=r.Columns.Select(c=>new{id=c.Id,groupId=c.GroupId,status=c.Status,centerMm=c.Shape.Center.XY,
-                shape=c.Shape.Shape,widthMm=c.Shape.Width,depthMm=c.Shape.Depth,heightMm=3000,yawDeg=c.Shape.Yaw,
+                shape=c.Shape.Shape,widthMm=c.Shape.Width,depthMm=c.Shape.Depth,heightMm=p.Dimensions.Column,yawDeg=c.Shape.Yaw,
                 embeddedInWall=c.Embedded,sourceIds=c.Shape.Id.Split('+'),assumptionNote="height assumed"}),
             fences=r.Fences.Select(f=>new{id=f.Id,groupId=f.GroupId,status=f.Status,startMm=f.Edge.A.XY,endMm=f.Edge.B.XY,
-                heightMm=2000,keepStartPost=f.First,keepEndPost=f.Last,enclosedIslandId=f.Island,sourceIds=new[]{f.Edge.Id},
+                heightMm=p.Dimensions.Fence,keepStartPost=f.First,keepEndPost=f.Last,enclosedIslandId=f.Island,sourceIds=new[]{f.Edge.Id},
                 assumptionNote="height assumed"}),
             openings=r.Openings.Select(o=>new{id=o.Id,hostId=o.HostId,status=o.Status,kind=o.Kind,centerMm=o.Center.XY,
-                clearWidthMm=o.Width,grossWidthMm=o.Gross,clearHeightMm=o.Height??2100,sillHeightMm=o.Sill,
+                clearWidthMm=o.Width,grossWidthMm=o.Gross,clearHeightMm=o.Height??p.Dimensions.Door,sillHeightMm=o.Sill,
                 axisMm=o.Axis.XY,peerHostId=o.Peer,postAnchorsMm=o.PostAnchors?.Select(x=>x.XY).ToArray(),functionalSafety="NOT_ASSESSED",sourceIds=o.Sources,
                 assumptionNote=o.Height.HasValue?"planar aperture bound; physical height and safety not assessed":
                     "planar aperture bound; height assumed; 3D clearance and safety not assessed"}),

@@ -28,7 +28,7 @@ internal sealed partial class Assembly3d
             else if(wall.TryGetValue(o.HostId,out var a)&&o.Peer!=null&&wall.TryGetValue(o.Peer,out var b))
                 thick=Math.Max(a.Edge.Width,b.Edge.Width);
             else {Miss("INVALID_APERTURE_HOST");continue;}
-            voids.Add((new($"V{voids.Count+1}",o.Id,"aperture_void",o.Status,o.Sill,o.Sill+(o.Height??2100),
+            voids.Add((new($"V{voids.Count+1}",o.Id,"aperture_void",o.Status,o.Sill,o.Sill+(o.Height??r.Source.Dimensions.Door),
                 Assembly3dGeometry.BoxPoly(o.Center,o.Axis,o.Width,thick),null),o.HostId,o.Peer,o.Kind));
         }
     }

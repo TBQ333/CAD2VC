@@ -173,11 +173,16 @@ class Panel:
                                _Timer(WinTimer(), self.refresh, lambda: self._view_token,
                                       self._failed), ProgressHud(),
                                opener=lambda p: os.startfile(os.fspath(p)))
+        self.session.review = True
+        profile = self._load_profile()
+        self.session.dimensions = profile
         self.session.timer.on_tick = lambda: self._record("FIRST_UI_TICK", once=True)
         self._close_callback = self.on_panel_cancel
         self.panel.setOnCancel(self._close_callback)
         for key, label, value in (
                 ("drawing", "原始 DWG/DXF 本机路径", ""),
+                ("heights", "墙高,柱高,栏高,门净高 (mm)", "{wall},{column},{fence},{door}".format(**profile)),
+                ("widths", "占位高,单线墙厚 (mm)", "{proxy},{singleWidth}".format(**profile)),
                 ("topview", "可选顶视库覆盖（空白优先包内库）", ""),
                 ("assets", "本机资产索引 JSON（留空读缓存，不扫盘）", ""),
                 ("group", "结构组 ID（确认或撤销）", ""),
@@ -199,7 +204,8 @@ class Panel:
                 ("导航所填问题", lambda:self.session.pick_issue(self.value("issue"))),
                 ("打开所填问题的 15m 切片", lambda:self.session.pick_issue(self.value("issue"), True)),
                 ("取消当前任务", self.session.cancel),
-                ("清除本会话托管对象", self.session.clear)):
+                ("清除本会话托管对象", self.session.clear),
+                ("保存尺寸为本机默认", self._save_profile)):
             def callback(*_, action=action, text=text):
                 view = self._view_token
                 if view is None:
@@ -207,6 +213,8 @@ class Panel:
                 notice = None
                 try:
                     result = action()
+                    if text == "保存尺寸为本机默认":
+                        notice = "已记住尺寸，下次分析时采用"
                     if text == "清除本会话托管对象":
                         self._record("CLEAR", removed=result, **self.session.placement.managed_counts())
                         notice = "已清除本会话托管对象 {} 件".format(result)
@@ -248,6 +256,9 @@ class Panel:
             "UNDO_DEPENDENCY_CLEAR_ALL": "本组与其他托管组共用结构，请一键清场",
             "SELECT_DWG_OR_DXF": "请填写原始 DWG 或 DXF 路径",
             "SESSION_BUSY": "任务进行中，请先取消或等待完成",
+            "DIMENSION_FORMAT": "请分别填入 4 个和 2 个整数，用逗号分开，单位 mm",
+            "DIMENSION_RANGE": "尺寸超出有效范围，请检查毫米数值",
+            "DOOR_ABOVE_WALL": "门洞默认净高不能超过墙高",
         }
         return help_text.get(value, "CAD2VC 暂未执行") + "：" + value
 
@@ -265,6 +276,35 @@ class Panel:
     def value(self, key):
         return str(self._fields[key].Value or "").strip().strip('"')
 
+    def _load_profile(self):
+        from vc_plugin.blueprint import DEFAULT_MM, profile_mm
+        try:
+            path = self._safe(Path(os.environ["LOCALAPPDATA"])/"CAD2VC"/"runs"/"dimensions.v1.txt")
+            with path.open("r", encoding="ascii") as f:
+                return profile_mm(f.read(80))
+        except (self._err, KeyError, ValueError, OSError):
+            return DEFAULT_MM.copy()
+
+    def _profile(self):
+        from vc_plugin.blueprint import profile_mm
+        heights, widths = self.value("heights"), self.value("widths")
+        if heights.replace("，", ",").count(",") != 3 or widths.replace("，", ",").count(",") != 1:
+            raise self._err("DIMENSION_FORMAT")
+        return profile_mm(heights + "," + widths)
+
+    def _save_profile(self):
+        import tempfile
+        value = self._profile()
+        home = self._workspace()
+        target = home/"dimensions.v1.txt"
+        if target.exists():
+            self._safe(target)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=home, delete=False) as f:
+            f.write(",".join(map(str, value.values())))
+        os.replace(f.name, target)
+        if self.session.blueprint is None:
+            self.session.dimensions = value
+
     def scan(self, auto, *, preview=False):
         drawing = self.value("drawing")
         if not drawing:
@@ -273,6 +313,7 @@ class Panel:
         if self.session.state not in ("READING", "PLACING", "CANCELLING"):
             self._log = _RunLog(home / "last_run.log", self._safe)
             self._record("CLICK_PREVIEW" if preview else ("CLICK_AUTO" if auto else "CLICK_ANALYSE"))
+        self.session.dimensions = self._profile()
         self.session.start(drawing, home, self.root, self.value("topview") or None,
                            auto=auto, preview=preview, asset_index=self.value("assets"))
 

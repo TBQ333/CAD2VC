@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 
-from .blueprint import Blueprint, ContractError, require, safe_path
+from .blueprint import Blueprint, ContractError, profile_mm, require, safe_path
 
 _SOURCE_MAX = 2 * 1024 * 1024 * 1024
 
@@ -125,7 +125,7 @@ def _copy_source(src, dst, stop, deadline):
 
 class EngineJob:
     def __init__(self, input_path, workspace, package_dir, topview_db=None, *,
-                 engine=None, dotnet=None, timeout=180):
+                 engine=None, dotnet=None, timeout=180, dimensions=None, review=False):
         self._source = input_path
         self._workspace = workspace
         self._package = package_dir
@@ -133,6 +133,8 @@ class EngineJob:
         self._engine = engine
         self._dotnet = dotnet
         require(type(timeout) in (int, float) and 0 < timeout <= 1800, "INVALID_TIMEOUT")
+        self._dimensions = profile_mm(dimensions) if dimensions is not None else None
+        self._review = review
         self._timeout = timeout
         self._events = Queue(maxsize=1)
         self._stop = threading.Event()
@@ -179,6 +181,10 @@ class EngineJob:
             dest = home/"blueprint.v1.json"
             cli = [*argv, "recognize", "--input", str(staged), "--output", str(dest),
                    "--svg-dir", str(home/"slices"), "--source-label", "CAD-INPUT"]
+            if self._dimensions is not None:
+                cli.extend(("--profile-mm", ",".join(map(str, self._dimensions.values()))))
+            if self._review:
+                cli.extend(("--review", "batch"))
             db = discover_topview(self._package, self._database)
             if db is not None:
                 cli.extend(("--topview-db", str(db)))
@@ -201,6 +207,8 @@ class EngineJob:
                     pass
             require(code == 0, "ENGINE_EXIT_" + str(code))
             result = Blueprint.load(dest, expected_sha=sha)
+            if self._dimensions is not None:
+                require(result.dimensions == self._dimensions, "PROFILE_MISMATCH")
             require(not self._stop.is_set(), "ENGINE_CANCELLED")
         except ContractError as exc:
             result = exc

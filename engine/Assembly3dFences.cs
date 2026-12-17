@@ -2,7 +2,8 @@ namespace Cad2Vc;
 
 internal sealed partial class Assembly3d
 {
-    const double FenceHeight=2000, Module=2000, PanelThickness=40, DefaultPostWidth=80, AnchorTol=.03;
+    double FenceHeight=>r.Source.Dimensions.Fence;
+    const double Module=2000, PanelThickness=40, DefaultPostWidth=80, AnchorTol=.03;
     sealed record AnchoredPost(V Point,double Width,double Depth,V U,bool Round)
     {
         public double Radial(V direction)=>Round?Width/2:

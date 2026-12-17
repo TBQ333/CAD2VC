@@ -215,7 +215,7 @@ internal sealed partial class Spatial
                 emitted.Add((s.B,s.A));
                 if(measured.Query(s.Box.Grow(.1)).Any(w=>SameSupport(w.Edge,s,true)))
                 {plan.Info("WALL_BOUNDARY_ALREADY_MEASURED");continue;}
-                r.Walls.Add(new($"W{r.Walls.Count+1}",id,s with {Width=200},kind,[s.Id]));
+                r.Walls.Add(new($"W{r.Walls.Count+1}",id,s with {Width=plan.Dimensions.SingleWidth},kind,[s.Id]));
             }
             // Do not extrude the serrated remainder of a face made from
             // door graphics, process symbols or fittings inside a room.

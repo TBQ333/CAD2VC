@@ -9,6 +9,8 @@ from .engine_runner import EngineJob
 class Session:
     def __init__(self, placement, timer=None, hud=None, opener=None):
         self.placement = placement
+        self.dimensions = None
+        self.review = False
         self.timer = timer
         self.hud = hud
         self.opener = opener
@@ -110,6 +112,10 @@ class Session:
         self._read_at = time.monotonic()
         self._index_args = (package_dir, asset_index, workspace)
         self._preview_after_read = bool(preview)
+        if self.dimensions is not None:
+            engine_options.setdefault("dimensions", self.dimensions)
+        if self.review:
+            engine_options.setdefault("review", True)
         job = EngineJob(input_path, workspace, package_dir, topview_db, **engine_options)
         self.blueprint = None
         self._auto_after_read = bool(auto)
@@ -157,7 +163,11 @@ class Session:
 
     def preview_summary(self):
         self._thread()
-        text = "结构预览：墙柱默认高 3000 mm、围栏 2000 mm，地面 0；不含设备，可清场"
+        profile = getattr(self.blueprint, "dimensions", None) or self.dimensions
+        if profile is None:
+            text = "结构预览：墙柱默认高 3000 mm、围栏 2000 mm，地面 0；不含设备，可清场"
+        else:
+            text = "结构预览（mm） 墙 {wall}、柱 {column}、栏 {fence}、门净高 {door}，不含设备，可清场".format(**profile)
         if self._placed_groups:
             return text + "；已有托管组，请先清场再分析或布置"
         if self.blueprint is None:

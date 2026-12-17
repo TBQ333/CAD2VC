@@ -99,15 +99,15 @@ internal sealed partial class Assembly3d(Result r)
             var s=c.Shape;
             if(s.Shape=="circle")
             {
-                if(!TryAdd(new($"B{bodies.Count+1}",c.Id,"column",c.Status,0,3000,null,new(s.Center,s.Width/2)))) return;
+                if(!TryAdd(new($"B{bodies.Count+1}",c.Id,"column",c.Status,0,r.Source.Dimensions.Column,null,new(s.Center,s.Width/2)))) return;
             }
             else if(s.Shape=="h_steel")
             {
                 var parts=HParts(s).ToArray();
                 if(parts.Length==0) {Miss("H_PROFILE_UNRESOLVED");continue;}
-                foreach(var p in parts) if(!TryAdd(Shape(c.Id,"column",c.Status,0,3000,p))) return;
+                foreach(var p in parts) if(!TryAdd(Shape(c.Id,"column",c.Status,0,r.Source.Dimensions.Column,p))) return;
             }
-            else if(!TryAdd(Shape(c.Id,"column",c.Status,0,3000,
+            else if(!TryAdd(Shape(c.Id,"column",c.Status,0,r.Source.Dimensions.Column,
                 Assembly3dGeometry.BoxPoly(s.Center,V.Polar(s.Yaw*Math.PI/180),s.Width,s.Depth)))) return;
         }
     }
