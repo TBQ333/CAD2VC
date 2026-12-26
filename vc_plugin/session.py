@@ -317,7 +317,11 @@ class Session:
 
     def _confirm_indexed(self, rows, choices, needed, replacing=False):
         check = getattr(self.placement.host, "catalog_problem", None)
-        require(callable(check) and all(check(k) is None for k in needed), "NO_SIMILAR_LOCAL_ASSET")
+        if not callable(check) or not all(check(k) is None for k in needed):
+            stats = getattr(self.placement.host,"asset_stats",{})
+            if isinstance(stats,dict) and stats.get("timed_out"):
+                raise ContractError("DEVICE_INDEX_TIMEOUT")
+            raise ContractError("NO_SIMILAR_LOCAL_ASSET")
         return self._begin_rows(rows, choices, replacing)
 
     def _review_tick(self):

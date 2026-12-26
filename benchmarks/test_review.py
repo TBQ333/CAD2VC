@@ -170,6 +170,21 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(2,s.clear())
         self.host.assert_originals(self.before)
 
+    def test_retry_after_catalog_deadline(self):
+        s=self.session
+        self.host.asset_stats={"timed_out":True}
+        self.host.catalog_problem.return_value="MISSING_ASSET"
+        s.confirm_equipment({"G1":"B1"})
+        self.finish()
+        self.assertEqual(s.error,"DEVICE_INDEX_TIMEOUT")
+        self.assertFalse(self.host.generated)
+        self.host.asset_stats={"timed_out":False}
+        self.host.catalog_problem.return_value=None
+        s.confirm_equipment({"G1":"B1"})
+        self.finish()
+        self.assertEqual(s.choices,{"G1":"B1"})
+        self.assertEqual(s.clear(),2)
+
     def test_c_offline_fallback_is_explicit_only(self):
         s = self.session
         self.host.catalog_problem.return_value = "MISSING_ASSET"

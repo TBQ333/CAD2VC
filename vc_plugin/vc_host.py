@@ -54,7 +54,9 @@ def _local_file(value):
 _INDEX_BYTES = 24 * 1024 * 1024
 _INDEX_ROWS = 50000
 _MAX_DEMAND = 64
-_INDEX_SECONDS = 2.5
+# A cold official eCatalog XML scan can exceed a few seconds while VC
+# initializes. This deadline is polled asynchronously and remains cancellable.
+_INDEX_SECONDS = 12.0
 _ASSET_VCID = re.compile(r"[a-z0-9_.:-]{1,150}\Z")
 
 
