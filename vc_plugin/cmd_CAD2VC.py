@@ -228,7 +228,8 @@ class Panel:
         profile = self._load_profile()
         self.session.dimensions = profile
         self.session.timer.on_tick = lambda: self._record("FIRST_UI_TICK", once=True)
-        self._close_callback = self.on_panel_cancel
+        self._restore_panel = False
+        self._close_callback = self._native_panel_event
         self.panel.setOnCancel(self._close_callback)
         for key, label, value in (
                 ("drawing", "原始 DWG/DXF 本机路径", ""),
@@ -771,6 +772,12 @@ class Panel:
 
     def _refresh(self):
         s = self.session
+        if getattr(self,"_restore_panel",False) and not s._in_tick:
+            self._restore_panel=False
+            self.panel.showCommand(cmd)
+            self._record("MODEL_PANEL_RESTORED")
+            if self._view_token is None:
+                return
         state = s.state
         chinese = {"IDLE": "就绪", "READY": "蓝图就绪", "PLACING": "分批装配中",
                    "COMPLETE": "已完成", "CANCELLING": "正在取消", "CANCELLED": "已取消",
@@ -786,6 +793,8 @@ class Panel:
             self._record("MANAGED_RECEIPT_UNAVAILABLE", once=True)
         if state in ("READING", "INDEXING"):
             status = "后台分析中 · " + s.status_stage
+            if state == "INDEXING":
+                status += " · 已等待 {} 秒，可取消".format(s.index_ms//1000)
         elif state == "PLACING":
             done, total = s.placement.stage_progress
             status = "{} · {} / {} 步".format(s.status_stage, done, total)
@@ -821,7 +830,20 @@ class Panel:
             self._set("preview", s.preview_summary())
             self._preview_bp = bp
 
+    def _native_panel_event(self, *_):
+        # An embedded VC command can temporarily take the panel during
+        # synchronous robot import. Rebind after the native call unwinds.
+        # Explicit Cancel and OnClose always take their normal paths.
+        if (getattr(self._host,"inside_model_load",False) is True and self.session._in_tick
+                and self.session.state=="PLACING" and self._view_token is not None
+                and not self.session._cancel_requested and not self.session._close_requested):
+            self._restore_panel=True
+            self._record("MODEL_COMMAND_SWITCH")
+            return False
+        return self.on_panel_cancel()
+
     def on_panel_cancel(self, *_):
+        self._restore_panel=False
         self._view_token = None
         self._record("PANEL_CLOSED")
         try:

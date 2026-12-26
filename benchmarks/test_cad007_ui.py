@@ -153,6 +153,26 @@ class CommandPanel(unittest.TestCase):
                 finally:
                     command.OnClose()
 
+    def test_native_robot_command_switch_and_explicit_close(self):
+        with self.panel() as (panel, props, jobs, host):
+            s=panel.session
+            s._in_tick=True
+            s.state="PLACING"
+            host.inside_model_load=True
+            previous=panel._view_token
+            panel._close_callback()
+            self.assertTrue(panel._restore_panel)
+            self.assertIs(previous,panel._view_token)
+            host.inside_model_load=False
+            s._in_tick=False
+            s.state="READY"
+            panel.refresh()
+            self.assertFalse(panel._restore_panel)
+            self.assertEqual(panel.panel.showCommand.call_count,2)
+            panel._close_callback()
+            self.assertIsNone(panel._view_token)
+            self.assertTrue(s._close_requested)
+
     def test_manual_group_selection_clears_stale_model_and_choice(self):
         with self.panel() as (p, props, *_):
             p._queue = ["G12", "G43"]

@@ -54,9 +54,6 @@ def _local_file(value):
 _INDEX_BYTES = 24 * 1024 * 1024
 _INDEX_ROWS = 50000
 _MAX_DEMAND = 64
-# A cold official eCatalog XML scan can exceed a few seconds while VC
-# initializes. This deadline is polled asynchronously and remains cancellable.
-_INDEX_SECONDS = 12.0
 _ASSET_VCID = re.compile(r"[a-z0-9_.:-]{1,150}\Z")
 
 
@@ -375,6 +372,7 @@ class VcHost:
         if geometry is None:
             import vcGeometry as geometry
         self.app,self.core,self.features,self.geometry=app,core,features,geometry
+        self.inside_model_load=False
         self._thread=threading.get_ident()
         self._active=None
         self._camera=None
@@ -574,7 +572,7 @@ class VcHost:
             self._asset_problems={}
         self._asset_stats=dict(requested=0,opened=0,verified=0,duration_ms=0,timed_out=False)
 
-    def index_local(self,root,explicit,workspace,demanded_ids=()):
+    def index_local(self,root,explicit,workspace,demanded_ids=(),*,timeout=None):
         """Resolve only scheduled IDs. No enumeration, metadata guesses or native I/O."""
         if threading.get_ident()!=self._thread:
             raise PlacementError("catalog index must be scheduled on the owning UI thread")
@@ -596,11 +594,10 @@ class VcHost:
         if not wanted or (self._worker is not None and self._worker.is_alive()):
             return False
         root=Path(root)
-        # If safe-path, JSON, ZIP, or device filesystem stalls, the UI still
-        # leaves this stage when the deadline arrives. No additional worker
-        # is created while the first is still alive.
+        # Interactive scans have no deadline. The GUI can always abandon
+        # the mailbox. Only diagnostic callers explicitly request a timeout.
         self._index_started=time.monotonic()
-        ends=self._index_started+_INDEX_SECONDS
+        ends=float("inf") if timeout is None else self._index_started+timeout
         cancel=threading.Event()
         result=[({},{},0),False]
         self._index_request=(result,cancel,ends)
@@ -668,9 +665,8 @@ class VcHost:
                 official={k:p for k,p in approved.items() if k in candidates}
             if not live():
                 return
-            # Cache I/O shares the request lifetime, but the UI deadline
-            # cannot be extended by a blocked cache read or write. An exact
-            # snapshot published earlier can still be used at the deadline.
+            # Cache I/O is also cancellable. A canceled worker must never
+            # publish a late result into a subsequent lookup.
             versions=_asset_versions(root)
             home=_asset_cache_home()
             if official and home is not None and len(versions)==1 and live():
@@ -756,6 +752,15 @@ class VcHost:
             raise HostUnsupported("native catalog identity missing or differs from blueprint")
         self._catalog_handles[id(ref)]=(ref,key)
 
+    def _load_file(self,path):
+        # VC can execute another command synchronously when the first
+        # articulated component is added. Scope the signal to this API only.
+        self.inside_model_load=True
+        try:
+            return self.app.loadVCMX(str(path))
+        finally:
+            self.inside_model_load=False
+
     def load(self,world,vcid):
         key=_catalog_id(vcid)
         path=self._asset(key)
@@ -766,7 +771,7 @@ class VcHost:
             with path.open("rb") as stream:
                 self._validate_model(stream,key,path.suffix.lower() or ".vcmx")
                 if path.suffix:
-                    ref=self._new(world,lambda:self.app.loadVCMX(str(path)))
+                    ref=self._new(world,lambda:self._load_file(path))
                 else:
                     # eCatalog cache entries can be extensionless. Stage just the
                     # selected, attested archive for the synchronous native import.
@@ -777,7 +782,7 @@ class VcHost:
                             shutil.copyfileobj(stream,out,1024*1024)
                         with safe_path(staged).open("rb") as copy:
                             self._validate_model(copy,key,".vcmx")
-                            ref=self._new(world,lambda:self.app.loadVCMX(str(staged)))
+                            ref=self._new(world,lambda:self._load_file(staged))
             self._attest_native(ref,key)
             self.set_visible(world,ref,False)
             return ref

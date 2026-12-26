@@ -125,14 +125,14 @@ def _copy_source(src, dst, stop, deadline):
 
 class EngineJob:
     def __init__(self, input_path, workspace, package_dir, topview_db=None, *,
-                 engine=None, dotnet=None, timeout=180, dimensions=None, review=False, ai=True):
+                 engine=None, dotnet=None, timeout=None, dimensions=None, review=False, ai=True):
         self._source = input_path
         self._workspace = workspace
         self._package = package_dir
         self._database = topview_db
         self._engine = engine
         self._dotnet = dotnet
-        require(type(timeout) in (int, float) and 0 < timeout <= 1800, "INVALID_TIMEOUT")
+        require(timeout is None or (type(timeout) in (int, float) and 0 < timeout <= 1800), "INVALID_TIMEOUT")
         self._dimensions = profile_mm(dimensions) if dimensions is not None else None
         self._review = review
         self._ai = review and ai
@@ -170,7 +170,7 @@ class EngineJob:
         process = None
         staged = None
         result = None
-        ends = time.monotonic()+self._timeout
+        ends = float("inf") if self._timeout is None else time.monotonic()+self._timeout
         try:
             source = safe_path(self._source)
             require(source.suffix.lower() in (".dwg", ".dxf"), "INPUT_TYPE")

@@ -162,6 +162,42 @@ class BlueprintAndSession(unittest.TestCase):
                 self.assertFalse(h.index_local(installed,"",root,()))
                 self.assertFalse(h._assets)
 
+    def test_interactive_lookup_has_no_deadline(self):
+        import threading
+        from unittest.mock import patch
+        from vc_plugin import vc_host, engine_runner
+        with tempfile.TemporaryDirectory(dir=OUT) as scratch:
+            root=Path(scratch)
+            self.assertIsNone(engine_runner.EngineJob("a.dwg",root,root)._timeout)
+            for cancel in (False,True):
+                entered,release=threading.Event(),threading.Event()
+                asset=root/"unit.vcmx"
+                asset.write_bytes(b"test")
+                def slow(*args):
+                    entered.set()
+                    release.wait(5)
+                    return {"unit":str(asset)}
+                host=vc_host.VcHost(None,core=object(),features=object(),geometry=object())
+                with patch.object(vc_host,"read_asset_index",side_effect=slow), \
+                        patch.object(vc_host.VcHost,"_validate_model") as verify, \
+                        patch.object(vc_host.time,"monotonic",return_value=100.) as clock:
+                    self.assertTrue(host.index_local(root,root/"local.json",root,("unit",)))
+                    try:
+                        self.assertTrue(entered.wait(2))
+                        clock.return_value=100.+86400
+                        self.assertTrue(host.indexing)
+                        self.assertFalse(host.asset_stats["timed_out"])
+                        if cancel:
+                            host.cancel_index()
+                            self.assertFalse(host.indexing)
+                    finally:
+                        release.set()
+                        host._worker.join(5)
+                    self.assertFalse(host.indexing)
+                    self.assertFalse(host.asset_stats["timed_out"])
+                    self.assertEqual(verify.call_count,0 if cancel else 1)
+                    self.assertEqual(host._assets,{} if cancel else {"unit":asset})
+
     def test_asset_lookup_timeout_does_not_block_cancel_or_spawn_duplicates(self):
         import threading
         from unittest.mock import patch
@@ -176,11 +212,11 @@ class BlueprintAndSession(unittest.TestCase):
             h=vc_host.VcHost(None,core=object(),features=object(),geometry=object())
             with patch.object(vc_host,"read_asset_index",side_effect=delayed) as read, \
                     patch.object(vc_host.time,"monotonic",return_value=100.) as clock:
-                self.assertTrue(h.index_local(root,root/"a.json",root,("a",)))
+                self.assertTrue(h.index_local(root,root/"a.json",root,("a",),timeout=2.5))
                 try:
                     self.assertTrue(begin.wait(2))
                     worker=h._worker
-                    clock.return_value=100.+vc_host._INDEX_SECONDS+.1
+                    clock.return_value=100.+2.5+.1
                     self.assertFalse(h.indexing)
                     self.assertTrue(h.asset_stats["timed_out"])
                     self.assertEqual(h.catalog_problem("a"),"MISSING_ASSET")
@@ -259,10 +295,10 @@ class BlueprintAndSession(unittest.TestCase):
                     patch.object(vc_host,"_save_owned_cache") as save, \
                     patch.object(vc_host.VcHost,"_validate_model",side_effect=attest) as proof, \
                     patch.object(vc_host.time,"monotonic",return_value=100.) as clock:
-                self.assertTrue(h.index_local(root/"5.2"/"vc_plugin","",root,tuple(rows)))
+                self.assertTrue(h.index_local(root/"5.2"/"vc_plugin","",root,tuple(rows),timeout=2.5))
                 try:
                     self.assertTrue(entered.wait(2))
-                    clock.return_value=100.+vc_host._INDEX_SECONDS+.1
+                    clock.return_value=100.+2.5+.1
                     self.assertFalse(h.indexing)
                     self.assertEqual(h._assets,{"a":rows["a"]})
                     self.assertTrue(h.asset_stats["timed_out"])
