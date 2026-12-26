@@ -33,7 +33,8 @@ internal sealed class Diagram(Result r)
             Text(x-3090,y-2390,Math.Min(340,5500/Math.Max(1,title.Length)),title,"ffcf89");
             string size=option==null?$"{s.Size.X:F0} × {s.Size.Y:F0} mm":
                 $"{option.Model.Size.X:F0} × {option.Model.Size.Y:F0} × {option.Model.Height:F0} mm    +{90*option.Quarter}°";
-            Text(x-3090,y+2450,282,size);
+            if(option is not null&&option.HeadingGap<.035)size+="   核对正反";
+            Text(x-3090,y+2450,Math.Min(282,6000/size.Length),size);
             void Draw(IEnumerable<Seg> lines,V u,string color,int pen)
             {
                 V Point(V p)=>new(x+scale*p.Dot(new(u.X,-u.Y)),y-scale*p.Dot(new(u.Y,u.X)));

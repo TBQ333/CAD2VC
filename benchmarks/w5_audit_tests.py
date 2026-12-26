@@ -211,6 +211,11 @@ class ReleaseGate(unittest.TestCase):
         for bad in [b"",b"PASS cad013=135\n",b"PASS cad013=136\n"*2]:
             with self.assertRaises(ValueError):
                 checked_counts(digest,lane+bad,"013")
+        final=lane+b"PASS cad013=136\n"
+        self.assertEqual(checked_counts(digest,final+b"PASS cad014=56\n","014")["cad014SelftestCount"],56)
+        for bad in [b"",b"PASS cad014=55\n",b"PASS cad014=56\n"*2]:
+            with self.assertRaises(ValueError):
+                checked_counts(digest,final+bad,"014")
 
     def test_perimeter_release_requires_new_and_previous_checks(self):
         from w5_eval import checked_counts

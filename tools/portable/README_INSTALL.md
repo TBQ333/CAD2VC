@@ -1,4 +1,4 @@
-# CAD2VC 013 · Visual Components @VC_VERSION@ · @EDITION@
+# CAD2VC 014 · Visual Components @VC_VERSION@ · @EDITION@
 
 适用 Windows x64 和已获许可的 Visual Components @VC_VERSION@。自带 .NET 8 运行时，VC 使用自带 Python 3。所有计算在本机完成。
 
@@ -8,6 +8,12 @@
 2. 在解压目录中打开 PowerShell，先运行 `powershell -NoProfile -File .\Install-CAD2VC.ps1 -PlanOnly` 核对目录，再去掉 `-PlanOnly` 安装。遵循公司的脚本信任规定。安装器不会变更执行策略。
 3. 若同版本已有另一份入口，先将“文档 / Visual Components / @VC_VERSION@ / My Commands / Python 3”下旧的 `cmd_CAD2VC.py` 单独备份到命令目录之外。保留 LocalAppData / CAD2VC / @VC_VERSION@ 下的旧版本。关闭 VC 后换回备份入口即可回退。
 4. 打开 VC，在主页的 Python 3 菜单点击「CAD2VC 一键布厂」。首次试用请新建空白布局。不要把未核对的布局直接用于生产。
+
+## 014 设备选型
+
+双引擎模式结合图块名称、几何和本地模型库近邻推断类别。看本组图核对灰线、模型轮廓和 +X 箭头。R 将模型反转 180°。提示需核正反时，图纸缺乏明确方向差异，箭头不能代表物料流向。B 只提供相似模型，C 保留原占地。模型可用性以本机装配时的校验为准。
+
+首次用「确认设备方案」。修改已摆组时，填 B1、B1R、B2、B3 或 C 后点「替换已摆设备整组」，也可按 G1=B1,G2=C 格式指定多个已摆组，组号取自本次分析。镜像组单独选择。替换前先保存布局，撤销当前组会移除新组。已手动移动或连接的实例不能直接替换。若宿主删除中断，撤销受影响组后重摆。
 
 ## 013 围墙与隔栏
 

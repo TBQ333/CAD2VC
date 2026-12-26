@@ -150,13 +150,22 @@ class Placement:
         # The adapter must return the exact retained active-world token.
         return self.host.world() is world
 
-    def begin(self, rows):
+    def _replaceable(self, item):
+        if (item.record.get("status")!="USER_CONFIRMED" or not item.record.get("representation")
+                or not self._verified(item,True) or not self.host.can_delete(item.world,item.ref)):
+            raise PlacementError("original device changed or attached; replacement refused")
+        check=getattr(self.host,"verify_shape",None)
+        if callable(check):
+            check(item.world,item.ref,item.record,item.pose[12:15])
+
+    def begin(self, rows, *, replacing=False):
         if self.busy:
             raise PlacementError("placement transaction already active")
         self._world=self.host.world()
         if self._world is None:
             raise PlacementError("no active world")
         pending=[]
+        self._retire=[]
         unique=set()
         for row in rows:
             key=row["id"]
@@ -164,11 +173,21 @@ class Placement:
                 raise PlacementError("duplicate placement identity")
             unique.add(key)
             previous=self._own.get(key)
-            if previous is not None and self._live(previous) and previous.world is self._world:
+            if replacing:
+                if (previous is None or previous.group!=row["groupId"] or not row.get("representation")
+                        or row["ownerId"]!=previous.record["ownerId"]):
+                    raise PlacementError("replacement requires existing equipment identities")
+                self._replaceable(previous)
+                self._retire.append(previous)
+            elif previous is not None and self._live(previous) and previous.world is self._world:
                 if not self._verified(previous, True) or previous.group!=row["groupId"] or not _near(previous.nominal or previous.pose,pose_for(row),.001) or previous.record!=row:
                     raise PlacementError("active placement differs from previous signed body; clear before replacement")
                 continue
             pending.append(deepcopy(row))
+        if replacing:
+            groups={item.group for item in self._retire}
+            if not unique or unique!={k for k,v in self._own.items() if v.group in groups}:
+                raise PlacementError("replacement must cover each complete family")
         self._rows=tuple(pending)
         self._pending=[]
         self._prototypes={}
@@ -259,7 +278,24 @@ class Placement:
             if required:
                 raise PlacementError("layout modified flag could not be verified") from None
 
+    def _commit_replacement(self):
+        # Stage and read back every new member before touching old instances.
+        for old in self._retire:
+            self._replaceable(old)
+        removed=0
+        try:
+            for old in self._retire:
+                if not self._verified(old,True) or not self._remove(old):
+                    raise PlacementError("original unavailable at swap")
+                removed+=1
+        except Exception:
+            # Native deletion is irreversible and may throw after mutation.
+            # Keep ownership of every survivor. Never report a clean rollback.
+            self.last_diagnostics=("REPLACEMENT_INCOMPLETE",str(removed))
+            raise
+
     def _finish(self):
+        self._retire=[]
         self._rows=()
         self._pending=[]
         self._prototypes={}
@@ -331,13 +367,17 @@ class Placement:
                     self._cursor=i+1
                     if self._cursor==len(self._pending):
                         self._mark_modified(self._world)
+                        if self._retire:
+                            self._commit_replacement()
                         self._own.update((item.key,item) for item in self._pending)
                         self._finish()
                         return True
             return False
         except Exception as error:
-            self.last_diagnostics=(str(error),)
+            self.last_diagnostics=(*self.last_diagnostics,str(error))
             self.cancel()
+            if "REPLACEMENT_INCOMPLETE" in self.last_diagnostics:
+                raise PlacementError("incomplete swap; clear affected groups") from error
             if isinstance(error,HostUncertain):
                 self.last_diagnostics=(*self.last_diagnostics,"UNPROVEN_NATIVE_MUTATION")
                 self._mark_modified(self._world,required=False)

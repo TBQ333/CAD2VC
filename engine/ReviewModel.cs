@@ -5,7 +5,7 @@ namespace Cad2Vc;
 
 // The exact recognizer has a separate, stricter contract. This shortlist
 // can never authorize loading a file. Rigid, proper rotations only.
-internal sealed class ReviewModel(TopviewCatalog catalog)
+internal sealed partial class ReviewModel(TopviewCatalog catalog)
 {
     const int Grid=48;
     readonly Dictionary<string,int[]> masks=new(StringComparer.Ordinal);
@@ -20,7 +20,9 @@ internal sealed class ReviewModel(TopviewCatalog catalog)
     {
         var s=shape.Size;
         double min=Math.Min(s.X,s.Y),max=Math.Max(s.X,s.Y);
-        if(!shape.Exact||min<300||max<500||max/min>10||shape.Profile.Length is <24 or >16000||
+        if(!shape.Exact||min<300||max<500||max/min>10||max>30000||Hint(shape.Name)=="excluded")return false;
+        if(SimpleProxy(shape))return true;
+        if(shape.Profile.Length is <24 or >16000||
             Contains(shape.Name,"PERSON","OPERATOR","MANIKIN","HUMAN","STAFF","人体","工人","人员","人形",
                 "DOOR","WINDOW","COLUMN","FENCE","ANNOTATION","DIMENSION","图框","标注","柱子","门洞","卷帘门","围栏"))
             return false;
@@ -122,10 +124,12 @@ internal sealed class ReviewModel(TopviewCatalog catalog)
         return f;
     }
 
-    public List<Result.SimilarModel> Suggest(EquipmentOccurrence shape)
+    public List<Result.SimilarModel> Suggest(EquipmentOccurrence shape,Vote? vote=null)
     {
         var result=new List<Result.SimilarModel>();
-        if(available.Length==0||probes>2400)return result;
+        vote??=Classify(shape,false);
+        if(available.Length==0||probes>2400||SimpleProxy(shape)||vote.Basis=="conflict"||
+            vote.Kind is "track" or "cart" or "excluded")return result;
         var mask=Mask(shape.UprightProfile(),shape.Size);
         if(mask.Length<20)return result;
         var field=Field(mask);
@@ -144,19 +148,27 @@ internal sealed class ReviewModel(TopviewCatalog catalog)
         {
             var role=Category(row);
             if(!Candidate(shape.Name,role))continue;
+            if(vote.Kind=="rail_frame")
+            {if(role!="conveyor")continue;}
+            else if(vote.Kind=="rack")
+            {
+                if(!Contains(row.Display,"RACK","SHELF","SHELVING","货架","料架"))continue;
+            }
+            else if(vote.Kind!="unknown"&&vote.Kind!=role)continue;
             if(repeatedRails&&role is not ("conveyor" or "container"))continue;
             if(framed&&role is ("robot" or "positioner"))continue;
+            if(role=="workstation"&&vote.Kind=="unknown"&&!framed)continue;
             if(compact&&role=="conveyor"&&!Contains(shape.Name,"CONVEYOR","ROLLER","辊道","输送"))continue;
             if(role=="robot"&&!mechanism&&!Contains(shape.Name,"ROBOT","机械臂","机器人"))continue;
             if(role=="conveyor")
             {
-                if(!repeatedRails&&!Contains(shape.Name,"CONVEYOR","ROLLER","辊道","输送"))continue;
+                if(vote.Kind!="conveyor"&&!repeatedRails&&!Contains(shape.Name,"CONVEYOR","ROLLER","辊道","输送"))continue;
                 if(repeatedRails&&Contains(row.Display,"CURVE","LIFT","INCLINE","VERTICAL","DIVERTER","MERGER",
                     "TURN","TRANSFER","CROSSING","90 DEG","SORTER"))continue;
             }
             if(role=="container"&&!framed&&!Contains(shape.Name,"PALLET","CONTAINER","CRATE","料箱","托盘"))continue;
             if(role=="packaging"&&!Contains(shape.Name,"PACK","包装","打包"))continue;
-            if(role=="positioner"&&!Contains(shape.Name,"POSITIONER","变位机","回转台"))continue;
+            if(role=="positioner"&&vote.Kind!="positioner"&&!Contains(shape.Name,"POSITIONER","变位机","回转台"))continue;
             if(role=="accessory"&&!compact&&!Contains(shape.Name,"CONTROL","CABINET","控制柜","电柜"))continue;
             for(int t=0;t<2;t++)
             {
@@ -166,16 +178,21 @@ internal sealed class ReviewModel(TopviewCatalog catalog)
                 candidates.Add((row,role,t,Math.Min(x,y)));
             }
         }
+        // Alphanumeric model identifiers may break a geometric tie. Never
+        // let a series name bypass fit, classification or shape checks.
+        static string Compact(string text)=>new(text.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+        var identifier=Compact(shape.Name);
+        bool Named(TopviewRow row)
+        {
+            string token=Compact(row.Display);
+            return token.Length>=5&&token.Any(char.IsDigit)&&identifier.Contains(token,StringComparison.Ordinal);
+        }
         var ranked=new List<(double score,Result.SimilarModel option)>();
-        foreach(var (row,role,turn,fit) in candidates.OrderByDescending(c=>c.fit)
+        foreach(var (row,role,turn,fit) in candidates.OrderByDescending(c=>Named(c.row)).ThenByDescending(c=>c.fit)
             .ThenBy(c=>c.row.Key,StringComparer.Ordinal).Take(100))
         {
             if(++probes>2400)break;
-            if(!masks.TryGetValue(row.Key,out var asset))
-            {
-                try{masks[row.Key]=asset=Mask(row.Profile(),row.Size);}
-                catch(Exception e) when(e is InvalidDataException or IOException){continue;}
-            }
+            var asset=Asset(row);
             if(asset.Length<20)continue;
             var target=Field(asset);
             double Affinity(int q)
@@ -184,16 +201,39 @@ internal sealed class ReviewModel(TopviewCatalog catalog)
                 double b=mask.Average(k=>(double)target[Rotate(k,(4-q)%4)])*.01;
                 return Math.Min(a,b)*.6+(a+b)*.2;
             }
+            // Discount the common bounding frame in heading estimation.
+            double Interior(int q)
+            {
+                int hits=0;double sum=0;
+                foreach(int k in asset)
+                {
+                    double x=Math.Abs(k%Grid+.5-Grid*.5),y=Math.Abs(k/Grid+.5-Grid*.5);
+                    double scale=(Grid-2)*.42/Math.Max(row.Size.X,row.Size.Y);
+                    if(x>row.Size.X*scale||y>row.Size.Y*scale)continue;
+                    sum+=field[Rotate(k,q)]*.01;hits++;
+                }
+                return hits<12?Affinity(q):sum/hits;
+            }
             double f=Affinity(turn),b=Affinity(turn+2);
+            double delta=.8*(f-b)+.2*(Interior(turn)-Interior(turn+2));
+            if(Math.Abs(f-b)>.04&&Math.Sign(delta)!=Math.Sign(f-b))delta=f-b;
             double best=Math.Max(f,b);
             if(best<.55||role=="robot"&&best<.69||role=="positioner"&&best<.7)continue;
-            ranked.Add((best*.7+fit*.3,new(row,role,f>=b?turn:turn+2,best)));
+            bool forward=delta>=0;
+            double actual=forward?f:b;
+            if(actual<best-.01){forward=f>=b;actual=best;delta=f-b;}
+            if(actual<.55||role=="robot"&&actual<.69||role=="positioner"&&actual<.7)continue;
+            ranked.Add(((Named(row)?.04:0)+actual*.68+fit*.30+Math.Min(.02,Math.Abs(delta)*.1),
+                new(row,role,forward?turn:turn+2,actual,Math.Abs(delta))));
         }
         foreach(var item in ranked.OrderByDescending(t=>t.score).ThenBy(t=>t.option.Model.Key,StringComparer.Ordinal))
         {
             if(result.Any(x=>x.Model.Key==item.option.Model.Key))continue;
             if(result.Count>0&&result[0].Role!=item.option.Role)continue;
-            result.Add(item.option);
+            var alt=ranked.Where(t=>t.option.Model.Key==item.option.Model.Key&&
+                t.option.Quarter%2!=item.option.Quarter%2).ToList();
+            result.Add(alt.Count==0?item.option:item.option with
+                {HeadingGap=Math.Min(item.option.HeadingGap,Math.Abs(item.score-alt[0].score))});
             if(result.Count==3)break;
         }
         return result;

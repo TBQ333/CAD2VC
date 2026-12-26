@@ -219,15 +219,23 @@ class Session:
                 require(bool(rows), "NO_EXACT_LOCAL_ASSET")
         return self._begin_rows(rows)
 
-    def _begin_rows(self, rows, choices=None):
+    def _begin_rows(self, rows, choices=None, replacing=False):
         self._pending_choices = dict(choices or {})
         self._cancel_requested = False
         self._batch_groups = {row["groupId"] for row in rows}
-        require(not self._batch_groups.intersection(self._placed_groups), "GROUP_ALREADY_PLACED")
+        if replacing:
+            require(self._batch_groups == set(self._pending_choices) and
+                    self._batch_groups <= self._placed_groups and self._batch_groups <= self.choices.keys(),
+                    "REPLACE_PLACED_ONLY")
+        else:
+            require(not self._batch_groups.intersection(self._placed_groups), "GROUP_ALREADY_PLACED")
         present = self._batch_groups | self._placed_groups
         require(all(row.get("peerGroupId", row["groupId"]) in present
                     for row in rows), "OPENING_PEER_NOT_PLACED")
-        self.placement.begin(rows)
+        if replacing:
+            self.placement.begin(rows, replacing=True)
+        else:
+            self.placement.begin(rows)
         self.state, self.error = "PLACING", None
         try:
             require(not self._close_requested and not self._cancel_requested, "SESSION_CLOSED")
@@ -274,19 +282,22 @@ class Session:
         require(groups, "NO_PENDING_OUTLINES")
         return self._batch(groups, confirm=True)
 
-    def confirm_equipment(self, choices, asset_index=None):
+    def confirm_equipment(self, choices, asset_index=None, *, replacing=False):
         self._ready()
         require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
         rows = self.blueprint.equipment_batch(choices)
-        require(not self._placed_groups.intersection(choices), "GROUP_ALREADY_PLACED")
+        if replacing:
+            require(all(g in self.choices and self.choices[g]!=c for g,c in choices.items()), "REPLACE_PLACED_ONLY")
+        else:
+            require(not self._placed_groups.intersection(choices), "GROUP_ALREADY_PLACED")
         needed = tuple(dict.fromkeys(row["equipment"]["vcCatalogHint"] for row in rows if "equipment" in row))
         if not needed:
-            return self._begin_rows(rows, choices)
+            return self._begin_rows(rows, choices, replacing)
         host = self.placement.host
         if self._index_args and callable(getattr(host, "index_local", None)):
             root, explicit, home = self._index_args
             self._cancel_requested = False
-            self._review_pending = (rows, choices.copy(), needed)
+            self._review_pending = (rows, choices.copy(), needed, replacing)
             self._index_at = time.monotonic()
             self.index_ms, self.index_demand = 0, len(needed)
             self._index_started = True
@@ -302,12 +313,12 @@ class Session:
                 self.state, self.error = "FAILED", "ASSET_INDEX_UNAVAILABLE"
                 raise ContractError(self.error) from None
             return len(rows)
-        return self._confirm_indexed(rows, choices, needed)
+        return self._confirm_indexed(rows, choices, needed, replacing)
 
-    def _confirm_indexed(self, rows, choices, needed):
+    def _confirm_indexed(self, rows, choices, needed, replacing=False):
         check = getattr(self.placement.host, "catalog_problem", None)
         require(callable(check) and all(check(k) is None for k in needed), "NO_SIMILAR_LOCAL_ASSET")
-        return self._begin_rows(rows, choices)
+        return self._begin_rows(rows, choices, replacing)
 
     def _review_tick(self):
         self.index_ms = round((time.monotonic()-self._index_at)*1000)
@@ -417,6 +428,10 @@ class Session:
             self._batch_groups.clear()
             self.state = "FAILED"
             self.error = self._placement_error()
+            if "REPLACEMENT_INCOMPLETE" in getattr(self.placement,"last_diagnostics",()):
+                self.error="REPLACEMENT_INCOMPLETE"
+                for group in self._pending_choices:
+                    self.choices.pop(group,None)
             self._stop_ui()
             return True
 

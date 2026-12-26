@@ -276,6 +276,7 @@ class Panel:
                 ("看本组图与模型朝向", self._view_group),
                 ("定位已摆的当前组", lambda:self._frame(self.value("group").upper())),
                 ("确认设备方案（R 反向）", self._review_choices),
+                ("替换已摆设备整组", self._replace_choices),
                 ("确认本组结构或隔栏", lambda:self.session.confirm_group(self.value("group").upper())),
                 ("批量确认全部开口隔栏", self.session.confirm_dividers),
                 ("确认外侧双线和独立折墙为墙", self.session.confirm_outlines),
@@ -348,6 +349,8 @@ class Panel:
             "NO_COMMITTED_CHOICES": "请先完成至少一组设备布置",
             "MAPPING_UNAVAILABLE": "本机选型记录不可用，未覆盖原文件",
             "CHECK_NEW_GROUP": "组号已变，请核对新组的型号后重选",
+            "REPLACE_PLACED_ONLY": "仅替换已摆设备，请填写不同方案 B1、B1R、C 或逐组指定",
+            "REPLACEMENT_INCOMPLETE": "原设备删除未完成，请撤销受影响组再重摆",
             "MODEL_UNAVAILABLE": "当前组无此型号，请看本组图或填 C",
             "EXPLICIT_MODEL_CHOICE_REQUIRED": "这是设备组，请填方案后点击确认设备方案",
             "NO_SIMILAR_LOCAL_ASSET": "本机无法核验所选模型，可改选型号或用 C 占位",
@@ -494,12 +497,20 @@ class Panel:
             f = self._families[gid]
             tag = "镜像" if f["reflected"] else "正向"
             text = "{} · {}件 {} · {:.0f}×{:.0f} mm".format(gid, f["eligible"], tag, f["widthMm"], f["depthMm"])
+            kinds = {"robot":"机器人","machine":"机床或机器","agv":"移动机器人","accessory":"配套部件",
+                     "positioner":"变位机","conveyor":"输送机","rack":"料架","cart":"物料车","track":"导轨",
+                     "workstation":"工作台","container":"载具","packaging":"包装机","rail_frame":"辊列或框架"}
+            text += " · "+kinds.get(f.get("semanticClass"),"类型待核")
+            if f.get("semanticSource")=="conflict":
+                text += " · 图名与模型库冲突"
             if gid in self.session.choices:
                 text += " · 已摆 " + self.session.choices[gid]
             elif gid in _reused({gid:f}, self._mapping):
                 text += " · 已存 " + _reused({gid:f}, self._mapping)[gid]
             for n, m in enumerate(f["options"], 1):
-                self._set("model"+str(n), m["name"])
+                suffix = " · 需核正反" if m.get("confirmDirection") else ""
+                self._set("model"+str(n), m["name"] if "quarterTurn" not in m else
+                          "{} · +{}°{}".format(m["name"],90*m["quarterTurn"],suffix))
         elif gid in self._outlines:
             text = "{} · {}，请核对用途与门前开口".format(gid, self._outlines[gid][0])
         elif gid in self._divider_walls:
@@ -544,6 +555,19 @@ class Panel:
         if gid in self._queue:
             self._focus()
         self.session.opener(bp.slice(gid))
+
+    def _replace_choices(self):
+        current = self.value("group").upper()
+        code = self.value("option").strip().upper()
+        if not code or code in ("全部C","复用"):
+            raise self._err("REPLACE_PLACED_ONLY")
+        if "=" not in code and current != getattr(self,"_shown_group",None):
+            self._focus()
+            self._set("option","")
+            raise self._err("CHECK_NEW_GROUP")
+        placed = {g:f for g,f in self._families.items() if g in self.session.choices}
+        choices = _selection(code,current,placed,{})
+        return self.session.confirm_equipment(choices,self.value("assets"),replacing=True)
 
     def _review_choices(self):
         pending = self._pending()

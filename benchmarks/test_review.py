@@ -86,6 +86,51 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(s.clear(),2)
         self.host.assert_originals(self.before)
 
+    def test_failed_swap_retains_all_originals(self):
+        s=self.session
+        s.confirm_equipment({"G1":"C"})
+        self.finish()
+        old=list(self.host.generated)
+        self.host.clone=Mock(side_effect=RuntimeError("refused"))
+        s.confirm_equipment({"G1":"B1"},replacing=True)
+        self.finish()
+        self.assertEqual(s.state,"FAILED")
+        self.assertEqual(s.choices,{"G1":"C"})
+        self.assertTrue(all(self.host.contains(self.host.world(),v) for v in old))
+        self.assertEqual(s.clear(),2)
+        self.host.assert_originals(self.before)
+
+    def test_swap_whole_families_and_reverse(self):
+        s=self.session
+        s.confirm_equipment({"G1":"C","G2":"C"})
+        self.finish()
+        old=list(self.host.generated)
+        s.confirm_equipment({"G1":"B1","G2":"B1R"},replacing=True)
+        self.finish()
+        self.assertEqual(s.state,"COMPLETE")
+        self.assertEqual(s.choices,{"G1":"B1","G2":"B1R"})
+        self.assertEqual(s.placement.managed_summary()[0],{"equipment_similar":4})
+        self.assertTrue(all(not self.host.contains(self.host.world(),v) for v in old))
+        s.confirm_equipment({"G2":"C"},replacing=True)
+        self.finish()
+        self.assertEqual(s.choices,{"G1":"B1","G2":"C"})
+        self.assertEqual(s.clear(),4)
+        self.host.assert_originals(self.before)
+
+    def test_missing_model_keeps_original_and_rejects_stale(self):
+        s=self.session
+        s.confirm_equipment({"G1":"C"})
+        self.finish()
+        old=list(self.host.generated)
+        self.host.catalog_problem.return_value="MISSING_ASSET"
+        s.confirm_equipment({"G1":"B1"},replacing=True)
+        self.finish()
+        self.assertEqual(s.choices,{"G1":"C"})
+        self.assertTrue(all(self.host.contains(self.host.world(),v) for v in old))
+        self.assertEqual(s.clear(),2)
+        with self.assertRaisesRegex(ContractError,"REPLACE_PLACED_ONLY"):
+            s.confirm_equipment({"G2":"C"},replacing=True)
+
     def test_mixed_batch_clones_and_returns_the_actual_center(self):
         s = self.session
         self.assertFalse(self.bp.catalog_demand())

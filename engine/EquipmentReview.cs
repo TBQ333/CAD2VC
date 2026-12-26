@@ -4,22 +4,24 @@ internal sealed partial class Result
 {
     public readonly List<ReviewFamily> ReviewFamilies=[];
     public sealed record ReviewFamily(string Group,string Key,EquipmentOccurrence Sample,int Observed,
-        int Eligible,List<SimilarModel> Options)
+        int Eligible,List<SimilarModel> Options,ReviewModel.Vote Prediction)
     {
         public object Json()=>new
         {
-            groupId=Group,signature=Key,observed=Observed,eligible=Eligible,reflected=Sample.Mirrored,
+            semanticClass=Prediction.Kind,semanticSource=Prediction.Basis,neighborCount=Prediction.Neighbors,
+            voteShare=Prediction.Support,groupId=Group,signature=Key,observed=Observed,eligible=Eligible,reflected=Sample.Mirrored,
             widthMm=Sample.Size.X,depthMm=Sample.Size.Y,options=Options.Select(x=>x.Json())
         };
     }
-    public sealed record SimilarModel(TopviewRow Model,string Role,int Quarter,double Affinity)
+    public sealed record SimilarModel(TopviewRow Model,string Role,int Quarter,double Affinity,double HeadingGap=0)
     {
         public object Json()=>new
         {
             catalogId=Model.Key,name=Model.Display,category=Role,quarterTurn=Quarter,
             sizeMm=new[]{Model.Size.X,Model.Size.Y,Model.Height},
             originToCenterMm=new[]{Model.Mid.X,Model.Mid.Y,Model.Bottom},
-            outlineScore=Math.Round(Affinity,4)
+            outlineScore=Math.Round(Affinity,4),headingGap=Math.Round(HeadingGap,4),
+            confirmDirection=HeadingGap<.035
         };
     }
 }
@@ -71,6 +73,13 @@ internal sealed partial class Assembly3d
         var proposals=new List<(EquipmentOccurrence part,string family,Body body)>();
         var counts=new Dictionary<string,int>();
         var dimension=r.Source.Dimensions.Proxy;
+        var profileKeys=new Dictionary<(Seg[],V,bool),string>();
+        string Fingerprint(EquipmentOccurrence o)
+        {
+            var key=(o.Profile,o.Size,o.Mirrored);
+            if(!profileKeys.TryGetValue(key,out var sig))profileKeys[key]=sig=ReviewModel.Key(o);
+            return sig;
+        }
         var bins=r.Source.DeviceOccurrences.GroupBy(x=>x.Definition).Where(g=>g.Key!=0&&g.Count()>=2)
             .Select((g,i)=>(group:g,id:$"B{i+1}")).OrderByDescending(t=>t.group.Count());
         foreach(var (group,id) in bins)
@@ -78,7 +87,8 @@ internal sealed partial class Assembly3d
             if(visited>2_000_000||proposals.Count>=8000||counts.Count>=128)
             {r.Source.Info("FAMILY_REVIEW_LIMIT");break;}
             var split=group.Where(o=>o.Exact&&!exact.Contains(o.Path)&&!used.Contains(o.Path))
-                .GroupBy(o=>(o.Mirrored,W:Math.Round(o.Size.X,2),D:Math.Round(o.Size.Y,2)));
+                .GroupBy(o=>(o.Mirrored,W:Math.Round(o.Size.X,2),D:Math.Round(o.Size.Y,2),
+                    Profile:Fingerprint(o)));
             int variant=0;
             foreach(var parts in split)
             {
@@ -110,7 +120,11 @@ internal sealed partial class Assembly3d
             {
                 if(++visited>4_000_000){r.Source.Info("FAMILY_CONFLICT_LIMIT");return;}
                 if(i>=j||!Overlap(a,proposals[j].body))continue;
-                held.Add(i);held.Add(j);
+                // A sparse, labeled storage/cart envelope must never suppress a
+                // more detailed machine at the same location.
+                bool sparseA=proposals[i].part.Profile.Length<24,sparseB=proposals[j].part.Profile.Length<24;
+                if(sparseA||!sparseB)held.Add(i);
+                if(sparseB||!sparseA)held.Add(j);
             }
         }
         r.Source.Info("EQUIPMENT_INSTANCE_CONFLICT",held.Count);
@@ -125,8 +139,10 @@ internal sealed partial class Assembly3d
             string sig=ReviewModel.Key(sample);
             if(!signatures.Add(sig)){r.Source.Info("DUPLICATE_FAMILY_SIGNATURE");continue;}
             string group=r.GroupId;
-            var options=shapeSearch.Suggest(sample);
-            r.ReviewFamilies.Add(new(group,sig,sample,counts[g.Key],g.Count(),options));
+            var prediction=shapeSearch.Classify(sample,r.Source.InferStrokes);
+            var options=shapeSearch.Suggest(sample,prediction);
+            r.Source.Info("DEVICE_CLASS_"+prediction.Basis.ToUpperInvariant(),g.Count());
+            r.ReviewFamilies.Add(new(group,sig,sample,counts[g.Key],g.Count(),options,prediction));
             r.Groups.Add(new(group,"equipment_family",g.Key,g.Count(),
                 ["repeated_leaf_envelope","manual_model_choice",sample.Mirrored?"reflected_footprint":"direct_footprint"],
                 sample.Center));
