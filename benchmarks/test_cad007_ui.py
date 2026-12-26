@@ -186,6 +186,10 @@ class CommandPanel(unittest.TestCase):
                     start.assert_called_with("drawing.dxf", panel._workspace(), ROOT / "vc_plugin", "library.sqlite",
                                              auto=auto, preview=preview, asset_index="cache.json")
                     host.index_local.assert_not_called()
+                panel._fields["engine_mode"].Value = "几何"
+                props["分析图纸（只读）"].OnChanged.fn()
+                self.assertIs(start.call_args.kwargs["ai"], False)
+                panel._fields["engine_mode"].Value = "双"
             jobs.return_value.poll.return_value = None
             props["分析图纸（只读）"].OnChanged.fn()
             self.assertEqual(s.state, "READING")

@@ -12,12 +12,13 @@ internal static class Program
         CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
         try
         {
+            if(args is ["semantic-worker"])return SemanticNet.Worker();
             if(args is ["selftest"]) return Checks.Run();
             if(args.Length<5 || args[0]!="recognize" || args.Length%2==0) throw new ArgumentException();
             Dictionary<string,string> options=[];
             for(int i=1;i<args.Length;i+=2)
             {
-                if(args[i] is not ("--input" or "--output" or "--svg-dir" or "--source-label" or "--topview-db" or "--profile-mm" or "--review")) throw new ArgumentException();
+                if(args[i] is not ("--input" or "--output" or "--svg-dir" or "--source-label" or "--topview-db" or "--profile-mm" or "--review" or "--ai")) throw new ArgumentException();
                 options.Add(args[i],args[i+1]);
             }
             string input=Path.GetFullPath(options["--input"]);
@@ -39,6 +40,8 @@ internal static class Program
             var profile=Dimensions.Parse(options.GetValueOrDefault("--profile-mm"));
             var mode=options.GetValueOrDefault("--review","off");
             if(mode is not ("batch" or "off"))throw new ArgumentException();
+            var ai=options.GetValueOrDefault("--ai",mode=="batch"?"on":"off");
+            if(ai is not ("on" or "off"))throw new ArgumentException();
             var (plan,sha)=Decode.FilePlan(input,topview!=null||mode=="batch");
             long decodeMs=timer.ElapsedMilliseconds;
             plan.Dimensions=profile;
@@ -71,13 +74,14 @@ internal static class Program
             Console.WriteLine($"timingMs decode={decodeMs} spatial={spatialMs-decodeMs} catalog={matchMs-spatialMs} assembly={assemblyMs-matchMs} slices={timer.ElapsedMilliseconds-assemblyMs}");
             object obj=Contract(result,sha,label,timer.Elapsed.TotalMilliseconds,slices,assembly);
             Atomic(output,JsonSerializer.SerializeToUtf8Bytes(obj));
+            SemanticNet.Run(result,sha,output,svg,ai=="on");
             Console.WriteLine($"spatial_offline walls={result.Walls.Count} columns={result.Columns.Count} fences={result.Fences.Count} openings={result.Openings.Count} elapsedMs={timer.ElapsedMilliseconds} peakWorkingSet={Process.GetCurrentProcess().PeakWorkingSet64}");
             return 0;
         }
         catch(Exception ex)
         {
             // External files and reader errors can include raw drawing paths.
-            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] [--topview-db file] [--review batch] [--profile-mm wall,column,fence,door,proxy,singleWidth] | selftest");
+            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] [--topview-db file] [--review batch] [--ai on|off] [--profile-mm wall,column,fence,door,proxy,singleWidth] | selftest");
             return 2;
         }
     }

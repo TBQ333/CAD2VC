@@ -1,4 +1,4 @@
-# CAD2VC 010 · Visual Components @VC_VERSION@ · @EDITION@
+# CAD2VC 011 · Visual Components @VC_VERSION@ · @EDITION@
 
 适用 Windows x64 和已获许可的 Visual Components @VC_VERSION@。自带 .NET 8 运行时，VC 使用自带 Python 3。所有计算在本机完成。
 
@@ -8,6 +8,12 @@
 2. 在解压目录中打开 PowerShell，先运行 `powershell -NoProfile -File .\Install-CAD2VC.ps1 -PlanOnly` 核对目录，再去掉 `-PlanOnly` 安装。遵循公司的脚本信任规定。安装器不会变更执行策略。
 3. 若同版本已有另一份入口，先将“文档 / Visual Components / @VC_VERSION@ / My Commands / Python 3”下旧的 `cmd_CAD2VC.py` 单独备份到命令目录之外。保留 LocalAppData / CAD2VC / @VC_VERSION@ 下的旧版本。关闭 VC 后换回备份入口即可回退。
 4. 打开 VC，在主页的 Python 3 菜单点击「CAD2VC 一键布厂」。首次试用请新建空白布局。不要把未核对的布局直接用于生产。
+
+## 双引擎
+
+识别模式默认填「双」。外部 C# 几何引擎负责装配，另一个本地 CPU 进程用轻量神经网络独立检查成对线段。填「几何」并重新分析可关闭 AI。副进程异常时继续使用几何结果。
+
+点击「下一条 AI 建议」「上一条 AI 建议」切换，点「查看 AI 高亮切片」查看黄色线段。外线提示需对照原图再按组确认。分歧或新增线索只提示核对，不能直接授权建模。百分数表示模型相对得分，不能当作现场准确率。局部限量表示过密区域或超预算部分未分析。模型基于合成线段特征训练，暂不识别设备型号。
 
 ## 从图纸到布局
 

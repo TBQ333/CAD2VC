@@ -193,6 +193,15 @@ class ReleaseGate(unittest.TestCase):
         with self.assertRaises(ValueError):
             checked_counts(digest,current,"008")
 
+    def test_dual_engine_requires_worker_checks(self):
+        from w5_eval import checked_counts
+        data=b"PASS topology=21\nPASS total=68\nPASS cad007=20\nPASS cad008=52\nPASS cad009=679\nPASS cad010=360\n"
+        digest="f"*64
+        self.assertEqual(checked_counts(digest,data+b"PASS cad011=16\n","011")["cad011SelftestCount"],16)
+        for count in [b"",b"PASS cad011=15\n",b"PASS cad011=16\n"*2]:
+            with self.assertRaises(ValueError):
+                checked_counts(digest,data+count,"011")
+
     def test_perimeter_release_requires_new_and_previous_checks(self):
         from w5_eval import checked_counts
         data=b"PASS topology=21\nPASS total=68\nPASS cad007=20\nPASS cad008=52\nPASS cad009=679\n"

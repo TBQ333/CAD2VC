@@ -1053,6 +1053,34 @@ class Blueprint:
             self.authorize_auto()
         return ids
 
+    def load_semantic(self, enabled):
+        # Advisory data never enters the placement or eligibility maps.
+        self.semantic = None
+        self.ai_disabled = not enabled
+        if not enabled:
+            return
+        try:
+            path = safe_path(self.path.with_suffix(".semantic.json"))
+            data = json.loads(_bounded_read(path, 65536), object_pairs_hook=_pairs, parse_constant=_nonfinite)
+            require(data["model"] == "StrokeNet-1" and data["sha"] == self._source["sha256"]
+                    and type(data["limited"]) is bool and type(data["scanned"]) is int
+                    and 0 <= data["scanned"] <= 30000 and type(data["items"]) is list
+                    and len(data["items"]) <= min(48, data["scanned"]), "INVALID_AI")
+            for row in data["items"]:
+                require(row["reason"] in ("outline", "conflict", "candidate")
+                        and (row["group"] is None or row["group"] in self._groups)
+                        and type(row["label"]) is int and 0 <= row["label"] <= 2
+                        and type(row["score"]) in (int, float) and .9 <= row["score"] <= 1, "INVALID_AI")
+            self.semantic = data
+        except (OSError, KeyError, ValueError, TypeError, RecursionError, OverflowError):
+            return
+
+    def semantic_slice(self, index):
+        require(self.semantic and 0 <= index < len(self.semantic["items"]), "NO_SLICE")
+        target = safe_path(self.path.parent / "slices" / ("{}-AI{}.svg".format(self._source["sha256"][:12], index+1)))
+        _validate_svg(target)
+        return target
+
     def slice(self, issue_id):
         issue = self._issues.get(issue_id) or self._groups.get(issue_id)
         require(issue is not None and issue.get("svgSliceRelPath") is not None, "NO_SLICE")

@@ -125,7 +125,7 @@ def _copy_source(src, dst, stop, deadline):
 
 class EngineJob:
     def __init__(self, input_path, workspace, package_dir, topview_db=None, *,
-                 engine=None, dotnet=None, timeout=180, dimensions=None, review=False):
+                 engine=None, dotnet=None, timeout=180, dimensions=None, review=False, ai=True):
         self._source = input_path
         self._workspace = workspace
         self._package = package_dir
@@ -135,6 +135,7 @@ class EngineJob:
         require(type(timeout) in (int, float) and 0 < timeout <= 1800, "INVALID_TIMEOUT")
         self._dimensions = profile_mm(dimensions) if dimensions is not None else None
         self._review = review
+        self._ai = review and ai
         self._timeout = timeout
         self._events = Queue(maxsize=1)
         self._stop = threading.Event()
@@ -184,7 +185,7 @@ class EngineJob:
             if self._dimensions is not None:
                 cli.extend(("--profile-mm", ",".join(map(str, self._dimensions.values()))))
             if self._review:
-                cli.extend(("--review", "batch"))
+                cli.extend(("--review", "batch", "--ai", "on" if self._ai else "off"))
             db = discover_topview(self._package, self._database)
             if db is not None:
                 cli.extend(("--topview-db", str(db)))
@@ -207,6 +208,7 @@ class EngineJob:
                     pass
             require(code == 0, "ENGINE_EXIT_" + str(code))
             result = Blueprint.load(dest, expected_sha=sha)
+            result.load_semantic(self._ai)
             if self._dimensions is not None:
                 require(result.dimensions == self._dimensions, "PROFILE_MISMATCH")
             require(not self._stop.is_set(), "ENGINE_CANCELLED")

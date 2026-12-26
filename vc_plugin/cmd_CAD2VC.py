@@ -233,6 +233,8 @@ class Panel:
         for key, label, value in (
                 ("drawing", "原始 DWG/DXF 本机路径", ""),
                 ("status", "CAD2VC 状态", "就绪，请填原始图纸路径"),
+                ("engine_mode", "识别模式（双/几何）", "双"),
+                ("semantic", "AI 复核建议", "待分析"),
                 ("structure", "结构已摆", ""),
                 ("barriers", "边界已摆", ""),
                 ("models", "设备已摆", ""),
@@ -265,6 +267,9 @@ class Panel:
                 ("一键安全布置", self.auto),
                 ("一键布置＋确认全部开口隔栏", lambda: self.scan(True, with_dividers=True)),
                 ("一键布置全部安全预览结构（墙+柱+围栏）", lambda: self.scan(False, preview=True)),
+                ("下一条 AI 建议", lambda:self._ai_display(1)),
+                ("上一条 AI 建议", lambda:self._ai_display(-1)),
+                ("查看 AI 高亮切片", self._ai_open),
                 ("总览已摆模型", self._frame),
                 ("下一组", lambda:self._focus(1)),
                 ("上一组", lambda:self._focus(-1)),
@@ -347,6 +352,7 @@ class Panel:
             "EXPLICIT_MODEL_CHOICE_REQUIRED": "这是设备组，请填方案后点击确认设备方案",
             "NO_SIMILAR_LOCAL_ASSET": "本机无法核验所选模型，可改选型号或用 C 占位",
             "CATALOG_ASSET_UNAVAILABLE": "VC 模型与核验记录不符，已停止该批",
+            "ENGINE_MODE": "识别模式请填“双”或“几何”",
             "BLUEPRINT_REQUIRED": "请先分析图纸或执行一键安全布置",
             "GROUP_ALREADY_PLACED": "本组已摆放，改选前请先撤销本组",
             "NO_SLICE": "此编号没有局部图，请用可复核的组或问题号",
@@ -503,6 +509,32 @@ class Panel:
         self._set("review", text)
         self._shown_group = gid
 
+    def _ai_display(self, move=0):
+        bp = self.session.blueprint
+        info = getattr(bp, "semantic", None)
+        if not info:
+            self._set("semantic", "仅几何" if getattr(bp, "ai_disabled", False)
+                      else ("AI 不可用，已回退几何" if bp else "待分析"))
+            return
+        rows = info["items"]
+        if not rows:
+            self._set("semantic", "双引擎 · {} 对线段 · 无重点建议".format(info["scanned"]))
+            return
+        self._ai_pos = (self._ai_pos + move) % len(rows)
+        row = rows[self._ai_pos]
+        label = ("墙线", "隔栏", "框线或标线")[row["label"]]
+        reason = {"conflict":"分歧", "outline":"外线", "candidate":"新增线索"}[row["reason"]]
+        self._set("semantic", "{} {}/{} · {} {} {} · 得分 {:.3f}".format(
+            "双引擎(局部限量)" if info["limited"] else "双引擎", self._ai_pos+1,
+            len(rows), reason, row["group"] or "", label, row["score"]))
+
+    def _ai_open(self):
+        self.session._ready()
+        bp = self.session.blueprint
+        if not getattr(bp, "semantic", None) or not bp.semantic["items"]:
+            raise self._err("NO_SLICE")
+        self.session.opener(bp.semantic_slice(self._ai_pos))
+
     def _view_group(self):
         bp = self.session.blueprint
         if bp is None:
@@ -535,6 +567,8 @@ class Panel:
                     self._focus()
             return
         self._review_bp = bp
+        self._ai_pos = 0
+        self._ai_display()
         self._committed = self.session.choices.copy()
         self._families = bp.review_families if bp else {}
         groups = bp.groups if bp else {}
@@ -574,6 +608,11 @@ class Panel:
                          ("CLICK_PREVIEW" if preview else ("CLICK_AUTO" if auto else "CLICK_ANALYSE")))
         self.session.dimensions = self._profile()
         options = {"with_dividers": True} if with_dividers else {}
+        mode = self.value("engine_mode")
+        if mode not in ("双", "几何"):
+            raise self._err("ENGINE_MODE")
+        if mode == "几何":
+            options["ai"] = False
         self.session.start(drawing, home, self.root, self.value("topview") or None,
                            auto=auto, preview=preview, asset_index=self.value("assets"), **options)
 

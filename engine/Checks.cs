@@ -250,6 +250,7 @@ internal static class Checks
                        +Spatial.CheckJunctionCells()+Assembly3d.CheckFenceStations()+Assembly3d.CheckColumnJambs();
         Console.WriteLine($"PASS cad009={cad009}");
         Console.WriteLine($"PASS cad010={Spatial.CheckPerimeter()}");
+        Console.WriteLine($"PASS cad011={SemanticNet.CheckSemantic()}");
         Console.WriteLine($"PASS total={count}");
         return 0;
     }
