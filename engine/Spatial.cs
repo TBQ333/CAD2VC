@@ -87,6 +87,7 @@ internal sealed partial class Spatial(Plan plan)
         ReviewBoltedRails();
         OfferPairedBays();
         ProposeBends();
+        SurveyRim();
         ResolvePanels();
         return r;
     }

@@ -211,7 +211,7 @@ internal sealed partial class Spatial
         }
         HashSet<(V,V)> emitted=[];
         var measured=new Index<Result.Wall>(r.Walls,w=>w.Edge.Box.Grow(w.Edge.Width*.5+.1));
-        foreach(var (face,kind) in rooms)
+        foreach(var (face,kind) in ConnectedRooms())
         {
             if(kind=="forbidden") continue;
             if(kind=="single_line_envelope"&&face.Ring.Length>16&&

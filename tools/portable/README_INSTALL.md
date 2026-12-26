@@ -1,4 +1,4 @@
-# CAD2VC 012 · Visual Components @VC_VERSION@ · @EDITION@
+# CAD2VC 013 · Visual Components @VC_VERSION@ · @EDITION@
 
 适用 Windows x64 和已获许可的 Visual Components @VC_VERSION@。自带 .NET 8 运行时，VC 使用自带 Python 3。所有计算在本机完成。
 
@@ -8,6 +8,10 @@
 2. 在解压目录中打开 PowerShell，先运行 `powershell -NoProfile -File .\Install-CAD2VC.ps1 -PlanOnly` 核对目录，再去掉 `-PlanOnly` 安装。遵循公司的脚本信任规定。安装器不会变更执行策略。
 3. 若同版本已有另一份入口，先将“文档 / Visual Components / @VC_VERSION@ / My Commands / Python 3”下旧的 `cmd_CAD2VC.py` 单独备份到命令目录之外。保留 LocalAppData / CAD2VC / @VC_VERSION@ 下的旧版本。关闭 VC 后换回备份入口即可回退。
 4. 打开 VC，在主页的 Python 3 菜单点击「CAD2VC 一键布厂」。首次试用请新建空白布局。不要把未核对的布局直接用于生产。
+
+## 013 围墙与隔栏
+
+外侧转角须有两侧皮线支持，门前继续留空。开口隔板允许内外线因转角略有长短差。带房间标注的相邻单线房间按共墙合组确认。重复的无立柱凹形虚线边界可作为候选，需看图核实用途、入口及立柱假设后逐组确认，不能据此认定现场安全围栏。
 
 ## 双引擎
 

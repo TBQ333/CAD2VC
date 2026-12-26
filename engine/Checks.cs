@@ -252,6 +252,7 @@ internal static class Checks
         Console.WriteLine($"PASS cad010={Spatial.CheckPerimeter()}");
         Console.WriteLine($"PASS cad011={SemanticNet.CheckSemantic()}");
         Console.WriteLine($"PASS cad012={Spatial.CheckJointPlacement()}");
+        Console.WriteLine($"PASS cad013={Spatial.CheckSurvey()}");
         Console.WriteLine($"PASS total={count}");
         return 0;
     }

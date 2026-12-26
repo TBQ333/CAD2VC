@@ -75,6 +75,7 @@ internal sealed partial class Spatial
         var reserved=new HashSet<(V,V)>();
         HashSet<string> assigned=[];
         List<Face> bays=[];
+        List<GuardCell> guards=[];
 
         foreach(var face in faces.OrderBy(f=>f.Area))
         {
@@ -268,6 +269,14 @@ internal sealed partial class Spatial
                     if(plan.Review&&crossing&&!veto&&!marked&&!swinging&&!anchored&&bays.Count<4096)bays.Add(face);
                     if(plan.Review&&plan.Survey!=null&&device>=0&&!veto&&actual.Length==face.Ring.Length&&
                         actual.Length<=128&&jointCells.Count<4096)jointCells.Add(face);
+                    if(plan.Review&&device>=0&&!veto&&perimeter.Pattern&&!remote&&supportedIslands.Count==1&&
+                        occupiedArea/face.Area is >=.1 and <=.8&&actual.Length==face.Ring.Length&&
+                        actual.Length is >=6 and <=16&&actual.All(s=>s.Width==0&&s.Length>=650&&
+                        plan.Dashed.Contains(s.Id)&&SameDiscipline(s.Id,actual[0].Id))&&
+                        actual.Select(s=>s.Id).Distinct().Count()==actual.Length&&
+                        actual.Select((s,i)=>s.U.Cross(actual[(i+1)%actual.Length].U)).All(c=>Math.Abs(c)>.9999)&&
+                        actual.Select((s,i)=>s.U.Cross(actual[(i+1)%actual.Length].U)).Any(c=>c<-.99)&&guards.Count<=512)
+                        guards.Add(new(face,device));
                     r.Local("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid,"fence_ring");
                 }
                 continue;
@@ -295,6 +304,7 @@ internal sealed partial class Spatial
             foreach(var e in actual) roomEdges.Add(e.Id);
             rooms.Add((face,room?"single_line_room":"single_line_envelope"));
         }
+        ReviewGuardCells(guards);
         ReviewDividers(bays,islandIx);
     }
 

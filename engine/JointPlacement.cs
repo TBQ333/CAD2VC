@@ -73,13 +73,21 @@ internal sealed partial class Spatial
     sealed record JointPanel(Seg Edge,string[] Sources,int Cell);
     void ResolvePanels()
     {
+        // Commit the exact support pass first. A shorter mitre proposal
+        // cannot displace or shrink a previously measured panel.
+        RecoverPanels(false);
+        RecoverPanels(true);
+    }
+    void RecoverPanels(bool mitres)
+    {
         if(jointCells.Count<2||plan.Survey is not {} survey||plan.HasFatalLoss)return;
         var byId=plan.Edges.ToLookup(e=>e.Id);
         var votes=new Index<SemanticNet.Vote>(survey.Votes.Where(v=>v.Label==1&&v.Score>=.90&&
             v.Axis.Width is >=25 and <120),v=>v.Axis.Box.Grow(v.Axis.Width));
         var ink=new Index<Seg>(plan.Edges,e=>e.Box.Grow(e.Width*.5));
         var islandIx=new Index<int>(Enumerable.Range(0,islands.Count),i=>islands[i]);
-        var used=r.Walls.SelectMany(w=>w.Sources).Concat(r.Fences.Select(f=>f.Edge.Id)).ToHashSet();
+        var existing=r.Groups.Where(g=>g.Evidence.Contains("joint_measured_panel")).Select(g=>g.Id).ToHashSet();
+        var used=r.Walls.Where(w=>!existing.Contains(w.GroupId)).SelectMany(w=>w.Sources).Concat(r.Fences.Select(f=>f.Edge.Id)).ToHashSet();
         var pool=new List<JointPanel>();
         int work=0;
         for(int n=0;n<jointCells.Count;n++)
@@ -105,15 +113,24 @@ internal sealed partial class Spatial
                        a.Dist(side.A)>h+.05||a.Dist(side.B)>h+.05)continue;
                     var delta=a.U.Left*(a.U.Cross(a.A-side.Mid));
                     if(cell.Inside(side.Mid+delta)||Math.Abs(delta.Length-h)>.05)continue;
-                    var target=raw.Mid+delta*2;
+                    var target=(mitres?side.Mid:raw.Mid)+delta*2;
                     var skins=ink.Query(Box.Of(target,target).Grow(.05)).Take(257).ToArray();
                     if((work+=skins.Length)>400000)return;
                     if(skins.Length>256)continue;
                     var other=skins.Where(e=>e.Width==0&&e.Id!=side.Id&&!ambiguousIds.Contains(e.Id)&&!used.Contains(e.Id)&&
                         !plan.Dashed.Contains(e.Id)&&!plan.SymbolStrokes.Contains(e.Id)&&SameDiscipline(e.Id,side.Id)&&
-                        Math.Abs(e.U.Cross(side.U))<.00001&&e.Mid.Distance(target)<.1&&
-                        Math.Abs(e.Length-raw.Length)<.1).ToArray();
-                    if(other.Length!=1||excludedBorders.Contains(other[0].Id)||!SameBand(a,new(raw.A+delta,raw.B+delta,raw.Id,a.Width)))continue;
+                        Math.Abs(e.U.Cross(side.U))<.00001&&e.Dist(target)<.05&&
+                        (mitres?e.Dist(side.A+delta*2)<.05&&e.Dist(side.B+delta*2)<.05:
+                            e.Mid.Distance(target)<.1&&Math.Abs(e.Length-raw.Length)<.1)).ToArray();
+                    if(other.Length!=1||excludedBorders.Contains(other[0].Id))continue;
+                    // Unequal ends at a mitre can project by one panel width.
+                    // The learned vote must describe the common span exactly.
+                    var mate=other[0];
+                    double t0=(mate.A-raw.A).Dot(raw.U),t1=(mate.B-raw.A).Dot(raw.U);
+                    double first=Math.Min(t0,t1),last=Math.Max(t0,t1);
+                    if(Math.Abs(first)>a.Width+.05||Math.Abs(last-raw.Length)>a.Width+.05||
+                        !SameBand(a,new(raw.A+delta+raw.U*Math.Max(0,first),
+                            raw.A+delta+raw.U*Math.Min(raw.Length,last),raw.Id,a.Width)))continue;
                     if(choice!=null){choice=null;break;}
                     choice=new(new(side.A+delta,side.B+delta,side.Id,a.Width),[side.Id,other[0].Id],n);
                 }
@@ -129,7 +146,7 @@ internal sealed partial class Spatial
             }
         }
         if(pool.Count>2048)return;
-        plan.Info("JOINT_PANEL_TRACK",pool.Count);
+        plan.Info(mitres?"MITRE_PANEL_TRACK":"JOINT_PANEL_TRACK",pool.Count);
         var walls=new Index<Seg>(r.Walls.Select(w=>w.Edge),s=>s.Box.Grow(s.Width*.5+.1));
         var hard=new Index<Seg>(r.Fences.Select(f=>f.Edge),e=>e.Box.Grow(100));
         var pending=new List<Result.Wall>();
@@ -171,6 +188,8 @@ internal sealed partial class Spatial
             var near=walls.Query(a.Box.Grow(a.Width)).Take(257).ToArray();
             if(near.Length>256)continue;
             var prior=new Index<Seg>(near.Concat(pending.Select(w=>w.Edge)),s=>s.Box.Grow(s.Width*.5+.1));
+            if(mitres&&near.Any(s=>Math.Abs(s.U.Cross(a.U))<.00001&&
+                Math.Abs((s.A-a.A).Cross(a.U))<.05&&Along(a,s,out _,out _)>.05))continue;
             var parts=BayParts([new(a,q.Sources,false)],q.Sources.ToHashSet(),ink,islandIx,prior,true);
             if(parts.Length==0)plan.Info("JOINT_PANEL_EXCLUDED");
             foreach(var part in parts.Where(p=>p.Edge.Length>=1000))
@@ -187,6 +206,7 @@ internal sealed partial class Spatial
             r.Groups.Add(new(id,"wall_partition","双引擎工位隔板（保留通道，须确认）",1,
                 ["open_station_divider","joint_measured_panel","measured_process_exclusions","height_unconfirmed"],part.Edge.Mid));
             plan.Info("JOINT_PANEL");
+            if(mitres)plan.Info("MITRE_PANEL");
         }
     }
 }
