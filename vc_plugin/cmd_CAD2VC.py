@@ -228,6 +228,7 @@ class Panel:
         profile = self._load_profile()
         self.session.dimensions = profile
         self.session.timer.on_tick = lambda: self._record("FIRST_UI_TICK", once=True)
+        self._picks=[]
         self._restore_panel = False
         self._close_callback = self._native_panel_event
         self.panel.setOnCancel(self._close_callback)
@@ -247,6 +248,9 @@ class Panel:
                 ("model1", "相似 B1", ""),
                 ("model2", "相似 B2", ""),
                 ("model3", "相似 B3", ""),
+                ("lookup","库名、VCID 或本机 VCMX 完整路径",""),
+                ("selected","自选模型（确认前核对路径）",""),
+                ("turn","相对角 0/90/180/270 或 对齐","0"),
                 ("option", "填 B1/C/全部C/复用", ""),
                 ("overview", "组与问题摘要", ""),
                 ("preview", "安全预览与默认高度", self.session.preview_summary()),
@@ -278,6 +282,12 @@ class Panel:
                 ("定位已摆的当前组", lambda:self._frame(self.value("group").upper())),
                 ("确认设备方案（R 反向）", self._review_choices),
                 ("替换已摆设备整组", self._replace_choices),
+                ("按输送辊道确认或替换本组", self._transport),
+                ("查找自选模型", lambda:self._find_models()),
+                ("上个自选模型", lambda:self._next_model(-1)),
+                ("下个自选模型", self._next_model),
+                ("读取本组自选映射", lambda:self._find_models(True)),
+                ("确认可信模型并布置或替换整组", self._use_model),
                 ("确认本组结构或隔栏", lambda:self.session.confirm_group(self.value("group").upper())),
                 ("批量确认全部开口隔栏", self.session.confirm_dividers),
                 ("确认外侧双线和独立折墙为墙", self.session.confirm_outlines),
@@ -296,7 +306,7 @@ class Panel:
                 try:
                     result = action()
                     if text == "记住已摆设备的选型":
-                        notice = "已记住 {} 组，下次填“复用”并确认".format(result)
+                        notice = "已处理 {} 组，自选模型请读取本组自选映射，B/C 填复用".format(result)
                     if text == "保存尺寸为本机默认":
                         notice = "已记住尺寸，下次分析时采用"
                     if text == "清除本会话托管对象":
@@ -349,6 +359,11 @@ class Panel:
             "SELECT_FAMILIES": "请选择未摆组，填写 B1、B1R、C、全部C、复用或 G1=C,G2=B1",
             "NO_COMMITTED_CHOICES": "请先完成至少一组设备布置",
             "MAPPING_UNAVAILABLE": "本机选型记录不可用，未覆盖原文件",
+            "NO_TRANSPORT":"本组缺少可连接的输送段证据",
+            "PICK_FIRST":"先选择设备组并查找模型，核对显示路径后确认",
+            "PICK_ANGLE":"填 0、90、180、270，或填对齐将模型 +X 指向操作面、对接侧或出料方向",
+            "MISSING_DIRECTION":"组内存在流向不明或工艺侧证据不足的设备，请人工指定角度",
+            "MODEL_FILE_CHANGED":"模型身份或文件已变更，请重新选型",
             "CHECK_NEW_GROUP": "组号已变，请核对新组的型号后重选",
             "REPLACE_PLACED_ONLY": "仅替换已摆设备，请填写不同方案 B1、B1R、C 或逐组指定",
             "REPLACEMENT_INCOMPLETE": "原设备删除未完成，请撤销受影响组再重摆",
@@ -432,6 +447,96 @@ class Panel:
         except (ValueError, RecursionError, OSError):
             raise self._err("MAPPING_UNAVAILABLE") from None
 
+    def _transport(self):
+        group=self.value("group").upper()
+        if group!=getattr(self,"_shown_group",None) or group not in self._families:
+            raise self._err("CHECK_NEW_GROUP")
+        return self.session.confirm_equipment({group:"T"},replacing=group in self.session.choices)
+
+    def _custom_file(self):
+        return self._workspace()/"equipment-local.v1.json"
+
+    def _custom_map(self):
+        import json
+        path=self._custom_file()
+        if not path.exists():return {}
+        try:
+            with self._safe(path).open("rb") as f:
+                raw=f.read(4194305)
+            if len(raw)>4194304:raise ValueError()
+            data=json.loads(raw)
+            if type(data) is not dict or len(data)>4096:raise ValueError()
+            return data
+        except Exception:
+            raise self._err("MAPPING_UNAVAILABLE") from None
+
+    def _store_custom(self):
+        import json,tempfile
+        data=self._custom_map()
+        for g in self.session.choices:
+            signature=self._families[g]["signature"]
+            data.pop(signature,None)
+            if g in self.session.custom:data[signature]=self.session.custom[g]
+        payload=json.dumps(data,ensure_ascii=True,sort_keys=True)
+        if len(data)>4096 or len(payload)>4194304:raise self._err("MAPPING_UNAVAILABLE")
+        with tempfile.NamedTemporaryFile(mode="w",encoding="ascii",dir=self._workspace(),delete=False) as f:
+            f.write(payload)
+        os.replace(f.name,self._custom_file())
+
+    def _find_models(self,remembered=False):
+        self.session._ready()
+        g=self.value("group").upper()
+        self._picks=[]
+        self._set("selected","")
+        if g not in self._families:raise self._err("SELECT_FAMILIES")
+        signature=self._families[g]["signature"]
+        saved=None
+        borrowed=False
+        if remembered:
+            mapping=self._custom_map()
+            saved=mapping.get(signature)
+            if not saved:
+                related=[k for k in self._families[g].get("similarSignatures",[]) if k in mapping]
+                if len(related)==1:
+                    signature=related[0]
+                    saved=mapping[signature]
+                    borrowed=True
+            if (not isinstance(saved,dict) or saved.get("signature")!=signature or not saved.get("sha")
+                    or type(saved.get("turn")) is not int or not -1<=saved["turn"]<=3):
+                raise self._err("MAPPING_UNAVAILABLE")
+            query=saved["path"]
+        else:
+            query=self.value("lookup")
+        def receive(rows):
+            if g!=self.value("group").upper():raise self._err("CHECK_NEW_GROUP")
+            if saved:
+                if len(rows)!=1 or any(saved[k]!=rows[0][k] for k in ("key","sha")):
+                    raise self._err("MODEL_FILE_CHANGED")
+                self._set("turn","对齐" if saved["turn"]==-1 else str(90*saved["turn"]))
+            if borrowed:rows[0]["title"]="相似族建议，需重新确认 · "+rows[0]["title"]
+            self._picks=[dict(v,signature=self._families[g]["signature"]) for v in rows]
+            self._pick_at=0
+            self._next_model(0)
+        self.session.find_models(self.root,query,receive,saved["key"] if saved else None)
+
+    def _next_model(self,step=1):
+        if not self._picks:raise self._err("PICK_FIRST")
+        self._pick_at=(self._pick_at+step)%len(self._picks)
+        v=self._picks[self._pick_at]
+        self._picked_text="{}/{} · {} · {}".format(self._pick_at+1,len(self._picks),v["title"],v["path"])
+        self._set("selected",self._picked_text)
+
+    def _use_model(self):
+        self.session._ready()
+        g=self.value("group").upper()
+        angle=self.value("turn")
+        if (not self._picks or g not in self._families or self.value("selected")!=self._picked_text
+                or self._picks[self._pick_at]["signature"]!=self._families[g]["signature"]):
+            raise self._err("PICK_FIRST")
+        if angle not in ("0","90","180","270","对齐"):raise self._err("PICK_ANGLE")
+        return self.session.confirm_equipment({g:"UA" if angle=="对齐" else "U"+str(int(angle)//90)},
+            replacing=g in self.session.choices,manual=self._picks[self._pick_at])
+
     def _save_choices(self):
         import json
         import tempfile
@@ -442,10 +547,14 @@ class Panel:
         mapping = self._remembered()
         for key, code in choices.items():
             family = self._families[key]
-            mapping[family["signature"]] = _saved_key(family, code)
+            if code=="T" or code.startswith("U"):
+                mapping.pop(family["signature"],None)
+            else:
+                mapping[family["signature"]] = _saved_key(family, code)
         if len(mapping) > 4096:
             raise self._err("MAPPING_UNAVAILABLE")
         home = self._workspace()
+        self._store_custom()
         target = home/"equipment-choices.v1.json"
         with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=home, delete=False) as f:
             json.dump(mapping, f, sort_keys=True)
@@ -470,6 +579,9 @@ class Panel:
         if self._view_token is None:
             return False
         try:
+            self._picks=[]
+            self._set("selected","")
+            self._set("turn","0")
             # A newly typed ID must never leave a different family's
             # description, suggested models or pending B choice on screen.
             self._set("option", "")
@@ -507,8 +619,21 @@ class Panel:
                 text += " · 图名与模型库冲突"
             if gid in self.session.choices:
                 text += " · 已摆 " + self.session.choices[gid]
+                if gid in self.session.custom:
+                    pick=self.session.custom[gid]
+                    text+=" "+pick["title"]+(" 工艺侧对齐" if pick["turn"]==-1 else " +"+str(pick["turn"]*90)+"°")
             elif gid in _reused({gid:f}, self._mapping):
                 text += " · 已存 " + _reused({gid:f}, self._mapping)[gid]
+            if f.get("similarSignatures"):text+=" · 可查相似族映射"
+            cues=f.get("process",[])
+            runs={h["run"] for h in cues if h["run"]}
+            if runs:
+                text+=" · 辊道候选 {}段/{}线，孤段保留占位".format(sum(bool(h["run"]) for h in cues),len(runs))
+            if cues:
+                cue=cues[0]
+                text+=" · "+{"operator":"操作侧","interface":"对接侧","ports":"出料方向",
+                             "axis_only":"流向待核","conflicting_ports":"流向冲突"}[cue["evidence"]]
+                if cue.get("yawDeg") is not None:text+="样例 {:.1f}°".format(cue["yawDeg"])
             for n, m in enumerate(f["options"], 1):
                 suffix = " · 需核正反" if m.get("confirmDirection") else ""
                 self._set("model"+str(n), m["name"] if "quarterTurn" not in m else
@@ -592,6 +717,8 @@ class Panel:
                 if self.value("group") in self._queue:
                     self._focus()
             return
+        self._picks=[]
+        self._set("selected","")
         self._review_bp = bp
         self._ai_pos = 0
         self._ai_display()

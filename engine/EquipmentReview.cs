@@ -6,9 +6,10 @@ internal sealed partial class Result
     public sealed record ReviewFamily(string Group,string Key,EquipmentOccurrence Sample,int Observed,
         int Eligible,List<SimilarModel> Options,ReviewModel.Vote Prediction)
     {
+        public List<string> SimilarSignatures {get;}=[];
         public object Json()=>new
         {
-            semanticClass=Prediction.Kind,semanticSource=Prediction.Basis,neighborCount=Prediction.Neighbors,
+            similarSignatures=SimilarSignatures,semanticClass=Prediction.Kind,semanticSource=Prediction.Basis,neighborCount=Prediction.Neighbors,
             voteShare=Prediction.Support,groupId=Group,signature=Key,observed=Observed,eligible=Eligible,reflected=Sample.Mirrored,
             widthMm=Sample.Size.X,depthMm=Sample.Size.Y,options=Options.Select(x=>x.Json())
         };
@@ -80,13 +81,38 @@ internal sealed partial class Assembly3d
             if(!profileKeys.TryGetValue(key,out var sig))profileKeys[key]=sig=ReviewModel.Key(o);
             return sig;
         }
-        var bins=r.Source.DeviceOccurrences.GroupBy(x=>x.Definition).Where(g=>g.Key!=0&&g.Count()>=2)
-            .Select((g,i)=>(group:g,id:$"B{i+1}")).OrderByDescending(t=>t.group.Count());
+        var definitions=r.Source.DeviceOccurrences.Where(o=>o.Definition!=0).GroupBy(x=>x.Definition).ToList();
+        var bins=definitions.Where(g=>g.Count()>=2)
+            .Select((g,i)=>(group:(IEnumerable<EquipmentOccurrence>)g,id:$"B{i+1}")).OrderByDescending(t=>t.group.Count()).ToList();
+        var exemplars=bins.SelectMany(b=>b.group.Take(4)).Where(ReviewModel.Plausible).Take(256).ToList();
+        int extra=0,comparisons=0;
+        foreach(var one in definitions.Where(g=>g.Count()==1).Select(g=>g.First()).Take(4096))
+        {
+            if(!ReviewModel.Plausible(one)||exact.Contains(one.Path)||used.Contains(one.Path))continue;
+            bool named=ReviewModel.Hint(one.Name) is "conveyor" or "workstation" or "machine" or "robot" or "accessory" or "rack";
+            if(!named&&!exemplars.Any(o=>++comparisons<=50000&&ReviewModel.Related(one,o)))continue;
+            bins.Add((new[]{one},$"S{++extra}"));
+            if(extra>=64)break;
+        }
+        // Coalesce only identical signed profiles from separate definitions.
+        // Variants differing even in one internal line keep independent votes.
+        var owners=new Dictionary<(string,string),string>();
+        var merged=new Dictionary<string,List<EquipmentOccurrence>>();
+        foreach(var (set,key) in bins)
+        foreach(var part in set)
+        {
+            if(!part.Exact||exact.Contains(part.Path)||used.Contains(part.Path))continue;
+            var token=(Fingerprint(part),ReviewModel.Hint(part.Name));
+            if(!owners.TryGetValue(token,out var target))owners[token]=target=key;
+            if(!merged.TryGetValue(target,out var list))merged[target]=list=[];
+            list.Add(part);
+        }
+        bins=merged.Select(kv=>(group:(IEnumerable<EquipmentOccurrence>)kv.Value,id:kv.Key)).ToList();
         foreach(var (group,id) in bins)
         {
             if(visited>2_000_000||proposals.Count>=8000||counts.Count>=128)
             {r.Source.Info("FAMILY_REVIEW_LIMIT");break;}
-            var split=group.Where(o=>o.Exact&&!exact.Contains(o.Path)&&!used.Contains(o.Path))
+            var split=group
                 .GroupBy(o=>(o.Mirrored,W:Math.Round(o.Size.X,2),D:Math.Round(o.Size.Y,2),
                     Profile:Fingerprint(o)));
             int variant=0;
@@ -123,6 +149,8 @@ internal sealed partial class Assembly3d
                 // A sparse, labeled storage/cart envelope must never suppress a
                 // more detailed machine at the same location.
                 bool sparseA=proposals[i].part.Profile.Length<24,sparseB=proposals[j].part.Profile.Length<24;
+                bool addA=proposals[i].family.StartsWith("S"),addB=proposals[j].family.StartsWith("S");
+                if(addA!=addB){held.Add(addA?i:j);continue;}
                 if(sparseA||!sparseB)held.Add(i);
                 if(sparseB||!sparseA)held.Add(j);
             }
@@ -155,5 +183,10 @@ internal sealed partial class Assembly3d
             }
             r.Source.Info("EQUIPMENT_REVIEW_ELIGIBLE",g.Count());
         }
+        foreach(var f in r.ReviewFamilies)
+        foreach(var other in r.ReviewFamilies)
+            if(f!=other&&f.SimilarSignatures.Count<64&&f.Prediction.Kind==other.Prediction.Kind&&
+               ReviewModel.Related(f.Sample,other.Sample))f.SimilarSignatures.Add(other.Key);
+        r.LinkMachines();
     }
 }

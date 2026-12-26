@@ -400,6 +400,16 @@ class Blueprint:
                 _number(v)
 
     def _check_review(self, data):
+        self._process={}
+        for hint in _rows(data,"processHints",8000) if "processHints" in data else ():
+            owner=_id(hint.get("ownerId"))
+            require(owner in self._owners and self._kinds[owner]=="equipment" and owner not in self._process
+                    and hint.get("evidence") in ("axis_only","ports","conflicting_ports","operator","interface")
+                    and type(hint.get("segments")) is int and 0<=hint["segments"]<=8000
+                    and isinstance(hint.get("run"),str) and re.fullmatch(r"(?:T[0-9]{1,6})?",hint["run"]),
+                    "PROCESS_HINT")
+            if hint.get("yawDeg") is not None:_number(hint["yawDeg"],lower=-720,upper=720)
+            self._process[owner]=hint
         self._review = {}
         signatures = set()
         for family in _rows(data, "equipmentReview", 64) if "equipmentReview" in data else ():
@@ -453,6 +463,11 @@ class Blueprint:
                 for (x, y), (i, j) in zip(order["polygonMm"], ((-1,-1),(1,-1),(1,1),(-1,1))):
                     u, v = row["sizeMm"][0]*i/2, row["sizeMm"][1]*j/2
                     require(abs(x-cx-u*c+v*s) < .002 and abs(y-cy-u*s-v*c) < .002, "REVIEW_POSE")
+            related=family.get("similarSignatures",[])
+            require(isinstance(related,list) and len(related)<=64 and all(_sha(a) for a in related),"REVIEW_GROUP")
+            cues=[self._process[v["ownerId"]] for v in orders if v["ownerId"] in self._process]
+            if cues:
+                family=dict(family,process=cues)
             self._review[group] = family
         for group, rows in self._ordered.items():
             if any(v.get("equipment", {}).get("matchReason") == "DIMENSIONAL_PROXY" for v in rows):
@@ -516,7 +531,7 @@ class Blueprint:
     def outline_groups(self):
         return tuple(self._optional_structures("outlines"))
 
-    def equipment_batch(self, selections):
+    def equipment_batch(self, selections, manual=None):
         """Issue only explicitly selected groups. B retains a proper catalog
         rotation and origin. C keeps the signed CAD footprint and no asset ID."""
         import copy
@@ -524,9 +539,14 @@ class Blueprint:
         rows = []
         for group, code in selections.items():
             family = self._review.get(group)
-            require(family and isinstance(code, str) and re.fullmatch(r"C|B[1-3]R?", code), "SELECT_FAMILIES")
+            require(family and isinstance(code, str) and (re.fullmatch(r"C|T|B[1-3]R?", code) if manual is None else
+                    len(selections)==1 and re.fullmatch(r"U[0-3A]",code) and manual["signature"]==family["signature"]),
+                    "SELECT_FAMILIES")
             self.authorize_group(group)
             model = None
+            if code=="T":
+                require(family.get("semanticClass") in ("rail_frame","conveyor") and
+                        any(h["run"] for h in family.get("process",[])),"NO_TRANSPORT")
             if code.startswith("B"):
                 index = int(code[1])-1
                 require(index < len(family["options"]), "MODEL_UNAVAILABLE")
@@ -535,7 +555,30 @@ class Blueprint:
                 row = copy.deepcopy(source)
                 equipment = row.pop("equipment")
                 row.update(status="USER_CONFIRMED", representation=code)
-                if model is None:
+                if manual is not None:
+                    if code=="UA":
+                        cue=self._process.get(row["ownerId"])
+                        require(cue and cue.get("yawDeg") is not None and cue["evidence"] in
+                                ("ports","operator","interface"),"MISSING_DIRECTION")
+                        delta=(cue["yawDeg"]-equipment["yawDeg"])%360
+                        turn=round(delta/90)
+                        require(abs(delta-90*turn)<.01,"MISSING_DIRECTION")
+                        turn%=4
+                    else:
+                        turn=int(code[1])
+                    w,d=equipment["sizeMm"][:2]
+                    equipment.update(status="USER_CONFIRMED",category="machine",mirrored=False,
+                                     sourceReflected=family["reflected"],matchReason="USER_LOCAL",
+                                     reservationMm=[d,w] if turn%2 else [w,d],vcCatalogHint=manual["key"],
+                                     yawDeg=(equipment["yawDeg"]+90*turn)%360,catalogOriginToCenterMm=[0,0,0])
+                    row.update(equipment=equipment)
+                elif model is None:
+                    if code=="T":
+                        hint=self._process.get(row["ownerId"])
+                        if hint and hint["run"]:
+                            row["transportRun"]=hint["run"]
+                        else:
+                            row["representation"]="C"
                     row.update(role="equipment_proxy", proxyPose=[*equipment["centerMm"], equipment["yawDeg"]],
                                sourceReflected=equipment["mirrored"])
                 else:

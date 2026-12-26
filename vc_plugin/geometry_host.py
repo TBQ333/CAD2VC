@@ -50,6 +50,47 @@ def verify_triangles(points, triangles, sets):
         raise ValueError("empty or incomplete native mesh")
 
 
+def _roller_mesh(polygon,low,high):
+    """Static, independent roller module. Keep the exact reserved footprint."""
+    w=max(x for x,y in polygon)-min(x for x,y in polygon)
+    d=max(y for x,y in polygon)-min(y for x,y in polygon)
+    length,width=max(w,d),min(w,d)
+    if width<299 or high-low<49 or length<1.29*width:
+        raise ValueError("invalid transport envelope")
+    points,faces=[],[]
+    def solid(a,b):
+        # Two same-order rings. The first outward cap faces away from b.
+        n=len(a)
+        k=len(points)
+        points.extend(a+b)
+        for j in range(1,n-1):
+            faces.extend(((k,k+j+1,k+j),(k+n,k+n+j,k+n+j+1)))
+        for j in range(n):
+            p,q=k+j,k+(j+1)%n
+            faces.extend(((p,q,q+n),(p,q+n,p+n)))
+    def box(x1,x2,y1,y2,z1,z2):
+        def ring(z):return [(x1,y1,z),(x2,y1,z),(x2,y2,z),(x1,y2,z)]
+        solid(ring(z1),ring(z2))
+    x,y,h=length/2,width/2,high-low
+    thickness=min(55.,width*.09)
+    pitch=length/max(4,min(60,round(length/min(160,width*.24))))
+    radius=min(38.,pitch*.38,h*.09)
+    for sign in (-1,1):
+        v=sign*(y-thickness/2)
+        box(-x,x,v-thickness/2,v+thickness/2,high-3*radius,high-.65*radius)
+        for i in (-1,1):
+            u=i*(x-min(110.,length*.16))
+            box(u-30,u+30,v-.4*thickness,v+.4*thickness,low,high-3*radius)
+    for i in range(round(length/pitch)):
+        u=-x+(i+.5)*pitch
+        def ring(v):
+            return [(u+radius*math.cos(j*math.pi/6),v,high-radius-radius*math.sin(j*math.pi/6))
+                    for j in range(12)]
+        solid(ring(-y+thickness),ring(y-thickness))
+    if d>w:points=[(-b,a,z) for a,b,z in points]
+    return points,faces
+
+
 def mesh_for(row,origin):
     ox,oy,oz=origin
     low,high=row["zMinMm"]-oz,row["zMaxMm"]-oz
@@ -64,6 +105,8 @@ def mesh_for(row,origin):
             a = math.radians(row["proxyPose"][2])
             c, s = math.cos(a), math.sin(a)
             polygon = [(x*c+y*s, y*c-x*s) for x,y in polygon]
+            if row.get("transportRun") and row.get("representation")=="T":
+                return _roller_mesh(polygon,low,high)
     else:
         x,y=circle["centerMm"]
         radius=circle["radiusMm"]

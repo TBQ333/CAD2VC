@@ -44,7 +44,7 @@ def pose_for(row):
         c,s=math.cos(math.radians(eq["yawDeg"])),math.sin(math.radians(eq["yawDeg"]))
         origin = (x-c*ox+s*oy,y-s*ox-c*oy,row["zMinMm"]-oz)
     elif row.get("role") == "equipment_proxy":
-        if row.get("representation") != "C" or row.get("status") != "USER_CONFIRMED":
+        if row.get("representation") not in ("C","T") or row.get("status") != "USER_CONFIRMED":
             raise HostUnsupported("proxy requires family confirmation")
         x, y, angle = row["proxyPose"]
         c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
@@ -131,7 +131,7 @@ class Placement:
             bodies += 1
             role = item.record["role"]
             groups.add(item.group)
-            if role == "equipment" and item.record.get("representation", "").startswith("B"):
+            if role == "equipment" and item.record.get("representation", "").startswith(("B","U")):
                 role = "equipment_similar"
             if role == "fence_post":
                 continue  # A post is a managed part, not an extra fence span.
@@ -238,7 +238,11 @@ class Placement:
         item.marked=self.host.get_markers(world,ref)==marks
         if eq is not None:
             measured=self.host.fit(world,ref,eq)
-            if isinstance(measured,tuple) and row.get("representation","").startswith("B"):
+            if eq.get("matchReason")=="USER_LOCAL":
+                if not isinstance(measured,tuple):
+                    raise HostUnsupported("manual asset measurements unavailable")
+                row["zMaxMm"]=eq["sizeMm"][2]
+            if isinstance(measured,tuple) and row.get("representation","").startswith(("B","U")):
                 # Index dimensions are rounded. Retain the requested centre and
                 # heading, and sit the measured model base exactly on the floor.
                 item.nominal=expected

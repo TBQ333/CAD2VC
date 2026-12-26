@@ -13,6 +13,8 @@ class Session:
         self.review = False
         self._review_pending = None
         self._pending_choices = {}
+        self._search = self._manual_pending = None
+        self.custom = {}
         self.choices = {}
         self.timer = timer
         self.hud = hud
@@ -282,15 +284,48 @@ class Session:
         require(groups, "NO_PENDING_OUTLINES")
         return self._batch(groups, confirm=True)
 
-    def confirm_equipment(self, choices, asset_index=None, *, replacing=False):
+    def find_models(self, root, query, callback, remembered_key=None):
+        self._ready()
+        from .vc_host import model_choices
+        canceled=threading.Event()
+        box=[]
+        def scan():
+            try:
+                if remembered_key and not query.lower().endswith(".vcmx"):
+                    from .vc_host import _local_file, _digest_model
+                    rows=[r for r in model_choices(root,remembered_key,lambda:not canceled.is_set())
+                          if r["key"]==remembered_key and r["path"]==query]
+                    for r in rows:
+                        with _local_file(r["path"]).open("rb") as stream:r["sha"]=_digest_model(stream)
+                else:
+                    rows=model_choices(root,query,lambda:not canceled.is_set())
+            except Exception:
+                rows=[]
+            if not canceled.is_set():box.append(rows)
+        worker=threading.Thread(target=scan,daemon=True,name="CAD2VC local catalog search")
+        self._search=(worker,canceled,box,callback)
+        self.state,self.error="INDEXING",None
+        self._index_at=time.monotonic()
+        self._index_started=True
+        self.index_ms=0
+        self._cancel_requested=False
+        try:
+            worker.start()
+            self._start_timer()
+        except Exception:
+            self.cancel()
+            raise ContractError("ASSET_INDEX_UNAVAILABLE") from None
+
+    def confirm_equipment(self, choices, asset_index=None, *, replacing=False, manual=None):
         self._ready()
         require(self.blueprint is not None, "BLUEPRINT_REQUIRED")
-        rows = self.blueprint.equipment_batch(choices)
+        rows = self.blueprint.equipment_batch(choices,manual) if manual else self.blueprint.equipment_batch(choices)
         if replacing:
-            require(all(g in self.choices and self.choices[g]!=c for g,c in choices.items()), "REPLACE_PLACED_ONLY")
+            require(all(g in self.choices and (manual or self.choices[g]!=c) for g,c in choices.items()), "REPLACE_PLACED_ONLY")
         else:
             require(not self._placed_groups.intersection(choices), "GROUP_ALREADY_PLACED")
         needed = tuple(dict.fromkeys(row["equipment"]["vcCatalogHint"] for row in rows if "equipment" in row))
+        self._manual_pending=dict(manual) if manual else None
         if not needed:
             return self._begin_rows(rows, choices, replacing)
         host = self.placement.host
@@ -303,7 +338,9 @@ class Session:
             self._index_started = True
             self.state, self.error = "INDEXING", None
             try:
-                host.index_local(root, explicit if asset_index is None else asset_index, home, demanded_ids=needed)
+                options={"manual":self._manual_pending} if manual else {}
+                started=host.index_local(root, explicit if asset_index is None else asset_index, home, demanded_ids=needed,**options)
+                if manual and started is False:raise ContractError("ASSET_INDEX_UNAVAILABLE")
                 self._start_timer()
                 self._hud(self.status_stage, 0, 0)
             except Exception:
@@ -313,6 +350,7 @@ class Session:
                 self.state, self.error = "FAILED", "ASSET_INDEX_UNAVAILABLE"
                 raise ContractError(self.error) from None
             return len(rows)
+        require(not manual,"ASSET_INDEX_UNAVAILABLE")
         return self._confirm_indexed(rows, choices, needed, replacing)
 
     def _confirm_indexed(self, rows, choices, needed, replacing=False):
@@ -326,6 +364,22 @@ class Session:
 
     def _review_tick(self):
         self.index_ms = round((time.monotonic()-self._index_at)*1000)
+        if self._search:
+            worker,canceled,box,callback=self._search
+            if worker.is_alive():
+                self._hud("查找本机模型",0,0)
+                return False
+            self._search=None
+            self._index_started=False
+            self._stop_ui()
+            if canceled.is_set():return True
+            try:
+                require(box and box[0],"NO_SIMILAR_LOCAL_ASSET")
+                callback(box[0])
+                self.state,self.error="READY",None
+            except Exception as exc:
+                self.state,self.error="FAILED",str(exc) if isinstance(exc,ContractError) else "MODEL_SEARCH_FAILED"
+            return True
         if self.placement.host.indexing:
             self._hud(self.status_stage, 0, 0)
             return False
@@ -419,6 +473,11 @@ class Session:
             self._hud(self.status_stage, at, size)
             if done:
                 self._placed_groups.update(self._batch_groups)
+                for group,code in self._pending_choices.items():
+                    self.custom.pop(group,None)
+                    if code.startswith("U"):
+                        self.custom[group]=dict(self._manual_pending,turn=-1 if code=="UA" else int(code[1]))
+                self._manual_pending=None
                 self.choices.update(self._pending_choices)
                 self._pending_choices.clear()
                 self._batch_groups.clear()
@@ -501,6 +560,9 @@ class Session:
         self._cancel_requested = True
         self._cancel_index()
         if self.state == "INDEXING":
+            if self._search:
+                self._search[1].set()
+                self._search=None
             self._review_pending = None
             self.state, self.error = "CANCELLED", None
             self._stop_ui()
@@ -552,6 +614,7 @@ class Session:
         self._ready()
         count = self.placement.clear()
         self._placed_groups.clear()
+        self.custom.clear()
         self.choices.clear()
         self._pending_choices.clear()
         self.skipped_assets = {}
@@ -564,6 +627,7 @@ class Session:
         self.blueprint.authorize_undo_group(group_id, self.placement.managed_owner_ids())
         count = self.placement.undo_group(group_id)
         self._placed_groups.discard(group_id)
+        self.custom.pop(group_id,None)
         self.choices.pop(group_id, None)
         return count
 

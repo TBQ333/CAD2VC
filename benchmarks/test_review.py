@@ -43,6 +43,29 @@ def receipt():
     return raw
 
 
+class RouteTests(unittest.TestCase):
+    def test_custom(self):
+        b=load(receipt())
+        model=dict(key="abc",signature="1"*64)
+        rows=b.equipment_batch({"G1":"U3"},model)
+        self.assertEqual([r["equipment"]["yawDeg"] for r in rows],[250,0])
+        self.assertEqual(rows[0]["equipment"]["reservationMm"],[500,1000])
+        for group,code in [("G1","UA"),("G1","U4"),("G2","U0")]:
+            with self.assertRaises(ContractError):
+                b.equipment_batch({group:code},model)
+
+    def test_individual_turn(self):
+        raw=receipt()
+        raw["processHints"]=[dict(ownerId="E1"+str(i),segments=0,run="",yawDeg=a,evidence="operator")
+                             for i,a in enumerate((70,270))]
+        model=dict(key="abc",signature="1"*64)
+        rows=load(raw).equipment_batch({"G1":"UA"},model)
+        self.assertEqual([r["equipment"]["yawDeg"] for r in rows],[70,270])
+        raw["processHints"][1]["evidence"]="conflicting_ports"
+        with self.assertRaises(ContractError):
+            load(raw).equipment_batch({"G1":"UA"},model)
+
+
 class ReviewTests(unittest.TestCase):
     def setUp(self):
         self.bp = load(receipt())

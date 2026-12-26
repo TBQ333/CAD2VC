@@ -19,6 +19,7 @@ internal sealed partial class ReviewModel(TopviewCatalog catalog)
     public static bool Plausible(EquipmentOccurrence shape)
     {
         var s=shape.Size;
+        if(NamedModule(shape))return true;
         double min=Math.Min(s.X,s.Y),max=Math.Max(s.X,s.Y);
         if(!shape.Exact||min<300||max<500||max/min>10||max>30000||Hint(shape.Name)=="excluded")return false;
         if(SimpleProxy(shape))return true;

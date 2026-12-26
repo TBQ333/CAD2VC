@@ -270,10 +270,21 @@ internal sealed partial class Decode(bool captureEquipment=false)
         {
             if(local.Count<12 || Math.Max(bounds.Size.X,bounds.Size.Y)>12000 ||
                 local.Any(e=>e.Width>=80||e.Length>9000) || local.Count(e=>e.Length<1800)<local.Count*.7) return;
+            // Preserve complete independent modules in an otherwise
+            // transparent nested carrier. Never split a shared machine base.
+            var modules=data.DeviceOccurrences.GetRange(occurrences,data.DeviceOccurrences.Count-occurrences);
+            if(captureEquipment&&data.Sections.Count==start&&data.Arcs.Count==arcStart&&
+               data.Filled.Count==fillStart&&ReviewModel.Separate(modules,local))
+            {
+                data.Info("SEPARATE_NESTED_MODULES",modules.Count);
+            }
+            else
+            {
             // Replace minor part occurrences with one assembly candidate.
             data.DeviceOccurrences.RemoveRange(occurrences,data.DeviceOccurrences.Count-occurrences);
             Capture();
             data.Info("NESTED_DEVICE");
+            }
         }
         data.Devices.Add(bounds);
         data.DeviceFootprints[bounds]=Hull.Of(local.SelectMany(e=>new[]{e.A,e.B}));
@@ -363,6 +374,17 @@ internal sealed partial class Decode(bool captureEquipment=false)
     {
         string s=Regex.Replace(value??"",@"\\U\+([0-9A-Fa-f]{4})",m=>((char)Convert.ToInt32(m.Groups[1].Value,16)).ToString()).ToUpperInvariant();
         bool Has(params string[] words)=>words.Any(s.Contains);
+        if(data.ProcessPorts.Count<20000)
+        {
+            int? role=s.Trim() switch
+            {
+                "上料口" or "进料口" or "INFEED" or "INLET" or "INPUT"=>-1,
+                "出料口" or "下料口" or "OUTFEED" or "OUTLET" or "OUTPUT"=>1,
+                "操作面" or "操作侧" or "OPERATOR SIDE" or "FRONT"=>0,
+                _=>(int?)null
+            };
+            if(role.HasValue)data.ProcessPorts.Add(new(pos,role.Value));
+        }
         var opening=OpeningText.Read(s);
         data.Labels.Add(new(pos,Has("办公室","配电间","值班室","工具间","车间","仓库","厂房","OFFICE","ROOM","WORKSHOP"),
             Has("通道","暂存","成品区","叉车","划线","物流区","5S","AISLE","FORKLIFT","STAGING"),

@@ -168,7 +168,50 @@ def _local_catalog_path(value,official_root):
     return str(path)
 
 
-def _xml_index(path,official_root,wanted,live):
+def _digest_model(stream):
+    import hashlib
+    stream.seek(0)
+    digest=hashlib.sha256()
+    for block in iter(lambda:stream.read(1024*1024),b""):
+        digest.update(block)
+    stream.seek(0)
+    return digest.hexdigest()
+
+
+def model_choices(root,query,live):
+    """Local search only. Never resolve a file from a drawing or download a URL."""
+    query=query.strip().strip('"')
+    local=Path(query)
+    if local.is_absolute():
+        if local.suffix.lower()!=".vcmx":
+            raise ValueError()
+        source=_local_file(local)
+        with source.open("rb") as stream:
+            key=VcHost._validate_model(stream,None,".vcmx")
+            sha=_digest_model(stream)
+        return [dict(path=str(source),key=key,sha=sha,title=source.stem)]
+    if not 2<=len(query)<=160 or not query.isprintable():
+        return []
+    rows=[]
+    public=Path(os.environ.get("PUBLIC",""))
+    if not public.is_absolute():return []
+    for version in _asset_versions(root):
+        base=public/"Documents"/"Visual Components"/version
+        names={}
+        found=_xml_index(base/".eCat"/"catalog.xml",base,None,live,names)
+        for key,value in found.items():
+            if not live():return []
+            if not value or not _ASSET_VCID.fullmatch(key):continue
+            path=Path(value)
+            title=names.get(key) or path.stem
+            if (query.casefold() not in (title+" "+path.stem+" "+key).casefold()
+                    or not path.is_file()):continue
+            rows.append(dict(path=str(path),key=key,title=title[:160],sha=""))
+    return sorted(rows,key=lambda r:(query.casefold() not in (r["title"].casefold(),r["key"]),
+                                      r["title"].casefold(),r["key"]))
+
+
+def _xml_index(path,official_root,wanted,live,names=None):
     if not live():
         return {}
     source=_local_file(path)
@@ -207,13 +250,15 @@ def _xml_index(path,official_root,wanted,live):
                             break
                         fields[name]=(child.text or "").strip()
                 key=_catalog_id(fields.get("VcId"))
-                if key in wanted and fields.get("ModelType","").casefold()=="component" and (
+                if (wanted is None or key in wanted) and fields.get("ModelType","").casefold()=="component" and (
                         fields.get("IsDeprecated","false").casefold()=="false"):
                     try:
                         item=_local_catalog_path(fields.get("File"),official_root)
                     except (UnicodeError,ValueError):
                         pass
                     else:
+                        if names is not None:
+                            names[key]=next(((c.text or "").strip() for c in el if c.tag.rsplit("}",1)[-1]=="Name"),"")
                         found[key]=None if key in found and found[key]!=item else item
             el.clear()
         depth-=1
@@ -482,6 +527,8 @@ class VcHost:
             role = row.get("role")
             if role == "equipment_proxy":
                 label = "CAD2VC C 占位 {} {}".format(row["groupId"], row["ownerId"])
+                if row.get("transportRun"):
+                    label="CAD2VC 辊道 {} {}".format(row["transportRun"],row["ownerId"])
                 ref.Name = label
             feat=ref.RootFeature.create(self.features.vcFeatureType.GEOMETRY,label)
             g=feat.Geometry
@@ -572,12 +619,13 @@ class VcHost:
             self._asset_problems={}
         self._asset_stats=dict(requested=0,opened=0,verified=0,duration_ms=0,timed_out=False)
 
-    def index_local(self,root,explicit,workspace,demanded_ids=(),*,timeout=None):
+    def index_local(self,root,explicit,workspace,demanded_ids=(),*,timeout=None,manual=None):
         """Resolve only scheduled IDs. No enumeration, metadata guesses or native I/O."""
         if threading.get_ident()!=self._thread:
             raise PlacementError("catalog index must be scheduled on the owning UI thread")
         self.cancel_index()
         self._stage=workspace
+        self._manual=manual
         self._assets={}
         self._asset_problems={}
         # Consume at most the first bounded distinct requests, preserving
@@ -629,6 +677,10 @@ class VcHost:
                                 if not live():
                                     return False
                                 VcHost._validate_model(stream,key,path.suffix.lower() or ".vcmx")
+                                if manual is not None:
+                                    digest=_digest_model(stream)
+                                    if manual["sha"] and manual["sha"]!=digest:raise ValueError()
+                                    manual["sha"]=digest
                                 if not live():
                                     return False
                         except (HostUnsupported,OSError,ValueError):
@@ -644,6 +696,10 @@ class VcHost:
                         return False
                     result[0]=(approved.copy(),problems.copy(),opened)
                 return live()
+            if manual is not None:
+                if wanted=={manual["key"]} and verify({manual["key"]:manual["path"]}) and live():
+                    result[1]=True
+                return
             for source in _known_asset_indexes(root,explicit):
                 if not live():
                     return
@@ -770,6 +826,9 @@ class VcHost:
             # read; the allowlist is local and never taken from a blueprint URI.
             with path.open("rb") as stream:
                 self._validate_model(stream,key,path.suffix.lower() or ".vcmx")
+                selected=getattr(self,"_manual",None)
+                if selected is not None and (key!=selected["key"] or _digest_model(stream)!=selected["sha"]):
+                    raise HostUnsupported("selected asset changed")
                 if path.suffix:
                     ref=self._new(world,lambda:self._load_file(path))
                 else:
@@ -820,6 +879,15 @@ class VcHost:
         offset=eq.get("catalogOriginToCenterMm",eq.get("localOffsetMm"))
         size=tuple(2*d for d in half)
         lower=(center[0],center[1],center[2]-half[2])
+        if eq.get("matchReason")=="USER_LOCAL" and eq.get("status")=="USER_CONFIRMED":
+            slot=eq.get("reservationMm")
+            manual=getattr(self,"_manual",None)
+            if (not manual or manual["key"]!=key or not manual["sha"] or not slot or len(slot)!=2
+                    or not all(math.isfinite(t) for t in (*size,*lower,*slot))
+                    or min(size)<=0 or max(size)>30000 or any(size[i]>slot[i]+.002 for i in (0,1))):
+                raise HostUnsupported("custom asset exceeds measured CAD reservation")
+            eq.update(sizeMm=list(size),catalogOriginToCenterMm=list(lower),matchReason="USER_SELECTED_SIMILAR")
+            return lower
         # Only manually reviewed suggestions can use a rounded index. The
         # independently measured footprint still has to fit its reservation.
         if eq.get("matchReason")=="USER_SELECTED_SIMILAR" and eq.get("status")=="USER_CONFIRMED":
