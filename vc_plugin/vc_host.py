@@ -529,7 +529,15 @@ class VcHost:
                 label = "CAD2VC C 占位 {} {}".format(row["groupId"], row["ownerId"])
                 if row.get("transportRun"):
                     label="CAD2VC 辊道 {} {}".format(row["transportRun"],row["ownerId"])
-                ref.Name = label
+                # The outgoing proxy stays live until this entire batch passes.
+                # VC component names are unique even for hidden items.
+                used={str(getattr(item,"Name","")).casefold() for item in self.members(world) if item is not ref}
+                name=label
+                serial=1
+                while name.casefold() in used:
+                    serial+=1
+                    name=label+" ("+str(serial)+")"
+                ref.Name = name
             feat=ref.RootFeature.create(self.features.vcFeatureType.GEOMETRY,label)
             g=feat.Geometry
             mesh=g.createGeometrySet(self.geometry.vcGeometrySetType.TRIANGLE_SET)
