@@ -56,7 +56,7 @@ internal static partial class SemanticNet
         return (Array.IndexOf(logits,max),1/logits.Sum(v=>Math.Exp(v-max)));
     }
 
-    sealed record Vote(Seg Axis,int Label,double Score,int Supports,int Bars);
+    internal sealed record Vote(Seg Axis,int Label,double Score,int Supports,int Bars);
     sealed record Finding(Vote Vote,string Reason,string? Group);
     static double[] Features(Plan p,Seg span,Seg a,Seg b,Seg[] local,Index<Section> sections)
     {
@@ -95,7 +95,7 @@ internal static partial class SemanticNet
             Math.Log(1+Math.Min(20,bars)),Math.Log(1+Math.Min(12,peers)),Math.Min(4,posts)];
     }
 
-    static List<Vote> Detect(Plan p,out bool limited)
+    internal static List<Vote> Detect(Plan p,out bool limited)
     {
         limited=false;
         List<Vote> votes=[];
@@ -135,14 +135,31 @@ internal static partial class SemanticNet
         return votes;
     }
 
+    internal sealed record Survey(List<Vote> Votes,bool Limited,long Ms);
+
+    internal static Survey? SurveyPlan(Plan plan)
+    {
+        var clock=Stopwatch.StartNew();
+        try
+        {
+            var votes=Infer(plan,out bool limited);
+            return new(votes,limited,clock.ElapsedMilliseconds);
+        }
+        catch(Exception e)
+        {
+            Console.WriteLine($"semantic=fallback reason={e.GetType().Name}");
+            return null;
+        }
+    }
+
     internal static void Run(Result r,string sha,string output,string? svg,bool enabled)
     {
         var timer=Stopwatch.StartNew();
         string file=Path.ChangeExtension(output,"semantic.json");
         try
         {
-            if(!enabled)return;
-            var votes=Infer(r.Source,out bool limited);
+            if(!enabled||r.Source.Survey is not {} survey)return;
+            var (votes,limited,inferenceMs)=survey;
             var lines=r.Walls.Select(w=>(w.Edge,w.GroupId,Wall:true))
                 .Concat(r.Fences.Select(f=>(f.Edge,f.GroupId,Wall:false))).ToArray();
             var groups=r.Groups.ToDictionary(g=>g.Id);
@@ -160,7 +177,7 @@ internal static partial class SemanticNet
                 {
                     var g=groups[match.GroupId];
                     bool optional=g.Evidence.Contains("offset_outline")||g.Evidence.Contains("isolated_return");
-                    if(!optional&&v.Label==(match.Wall?0:1)){agreed++;continue;}
+                    if(!optional&&v.Label==(match.Wall&&!g.Evidence.Contains("joint_measured_panel")?0:1)){agreed++;continue;}
                     if(optional&&v.Label!=0)continue;
                     found.Add(new(v,optional?"outline":"conflict",match.GroupId));
                 }
@@ -187,12 +204,12 @@ internal static partial class SemanticNet
                 }
             }
             var axes=r.Source.Axes;
-            var report=new{model="StrokeNet-1",sha,limited,scanned=votes.Count,agreed,elapsedMs=timer.ElapsedMilliseconds,
+            var report=new{model="StrokeNet-1",sha,limited,scanned=votes.Count,agreed,elapsedMs=timer.ElapsedMilliseconds+inferenceMs,
                 classes=Enumerable.Range(0,3).Select(j=>votes.Count(q=>q.Label==j)),
                 items=selected.Select(f=>new{reason=f.Reason,group=f.Group,label=f.Vote.Label,
                     score=Math.Round(f.Vote.Score,4),a=axes.World(f.Vote.Axis.A).XY,b=axes.World(f.Vote.Axis.B).XY})};
             Program.Atomic(file,JsonSerializer.SerializeToUtf8Bytes(report));
-            Console.WriteLine($"semantic=ok votes={votes.Count} review={selected.Count} ms={timer.ElapsedMilliseconds}");
+            Console.WriteLine($"semantic=ok votes={votes.Count} review={selected.Count} ms={timer.ElapsedMilliseconds+inferenceMs}");
         }
         catch(Exception e){Console.WriteLine($"semantic=fallback reason={e.GetType().Name}");}
     }

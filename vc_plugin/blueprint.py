@@ -473,6 +473,8 @@ class Blueprint:
             return
         panel = {"open_station_divider", "paired_bay_enclosure",
                  "measured_process_exclusions", "height_unconfirmed"}
+        inferred = {"open_station_divider", "joint_measured_panel",
+                    "measured_process_exclusions", "height_unconfirmed"}
         bays = {"open_station_divider", "repeated_machine_bay", "measured_process_exclusions"}
         rails = {"open_station_divider", "measured_post_chain", "paired_rail_faces", "bolted_returns"}
         measured = {"medial_axis_double", "measured_common_support", "height_unconfirmed"}
@@ -490,7 +492,7 @@ class Blueprint:
                 continue
             wall = g["kind"] == "wall_partition"
             if family == "dividers":
-                if not (wall and tags == panel or g["kind"] == "fence_ring" and tags in (bays, rails)):
+                if not (wall and tags in (panel, inferred) or g["kind"] == "fence_ring" and tags in (bays, rails)):
                     continue
             elif family == "outlines":
                 if not wall or tags not in (offset, offset | {"concentric_bend"}, measured | {"isolated_return"}):

@@ -142,11 +142,40 @@ internal sealed partial class Spatial
                 }
             }
         }
+        var extra=new HashSet<string>();
+        if(plan.Survey is {} survey&&rawRailSite!=null)
+        {
+            // Find missed intervals in a learned setback family. Only the original
+            // perimeter may act as an anchor, never a previous neural proposal.
+            var ix=new Index<Result.Wall>(runs,w=>w.Edge.Box.Grow(w.Edge.Width*2));
+            int work=0;
+            foreach(var v in survey.Votes.Where(t=>t.Label==0&&t.Score>=.96&&t.Supports>=2&&t.Bars<=2))
+            {
+                var s=v.Axis;
+                if(s.Length<5*s.Width||s.Width<80||s.Width>550||work>300000||extra.Count>=256)continue;
+                var around=ix.Query(s.Box).Take(129).ToArray();
+                if(around.Length>128||around.Any(w=>SameSupport(w.Edge,s))||
+                    !around.Any(w=>Math.Abs(w.Edge.Width-s.Width)<.1&&Hull.Distance(w.Edge,s)<=s.Width*1.6))continue;
+                if(forbidden.Query(s.Box).Any(f=>f.Inside(s.Mid))||CoversSwing(s)||
+                    words.Query(s.Box.Grow(s.Width)).Any(l=>l.Mark||l.Transport||l.Opening!=null||l.Safety))continue;
+                var strokes=rawRailSite.Query(Box.Of(s.Mid,s.Mid).Grow(s.Width*.51)).Take(257).ToArray();
+                if((work+=strokes.Length)>300000||strokes.Length>256)continue;
+                var skins=strokes.Select(k=>rawRailStrokes[k]).Where(e=>!ambiguousIds.Contains(e.Id)&&
+                    !muted.Contains(e.Id)&&!fenceSource.Contains(e.Id)&&!plan.SymbolStrokes.Contains(e.Id)&&
+                    !leafStrokes.Contains(e.Id)&&Math.Abs(s.U.Cross(e.U))<.00001&&e.Dist(s.Mid)<s.Width*.5+.05).ToArray();
+                if(skins.Length!=2||!SameDiscipline(skins[0].Id,skins[1].Id)||
+                    unsafeAreas.Query(s.Box).Any()||Ridge(skins[0],skins[1]) is not {} pair||!SameBand(s,pair.Axis))continue;
+                var w=new Result.Wall("","",pair.Axis,"medial_axis_double",[pair.A.Id,pair.B.Id]);
+                if(!Candidate(w,out var k)||!family.Contains(k)||!around.Any(t=>Candidate(t,out var other)&&
+                    k==other&&Hull.Distance(t.Edge,s)<=s.Width*1.6))continue;
+                if(extra.Add(w.Edge.Id))runs.Add(w);
+            }
+        }
         // Keep approach space in the optional plan too. This clips a
         // projection, not the front or rear wall of a neighbouring room.
         var machines=new Index<Box>(plan.Devices,b=>b);
         var taken=new List<Seg>();
-        foreach(var w in runs.OrderByDescending(w=>Math.Round(w.Edge.Length,3))
+        foreach(var w in runs.OrderBy(w=>extra.Contains(w.Edge.Id)).ThenByDescending(w=>Math.Round(w.Edge.Length,3))
             .ThenBy(w=>w.Edge.Id,StringComparer.Ordinal))
         {
             if(!Candidate(w,out var scope))continue;
@@ -172,6 +201,7 @@ internal sealed partial class Spatial
                 var poly=Outline(q);var box=Box.Around(poly);
                 if(machines.Query(box).Any(d=>Assembly3dGeometry.Intersects(poly,islandHull.GetValueOrDefault(d)??Hull.Corners(d)))||
                    r.DoorMotion!=null&&r.DoorMotion.Query(box).Any(t=>t.Sectors.Any(l=>l.Penetrates(poly))))continue;
+                if(extra.Contains(w.Edge.Id))jointOffsets.Add(q.Id);
                 offsets.Add(w with {Edge=q});
                 foreach(var id in w.Sources)structural.Add(id);
                 taken.Add(q);
@@ -181,6 +211,7 @@ internal sealed partial class Spatial
 
     // Add optional contours last so they cannot act as supports for a
     // verified corner, opening, measured grid column or wall.
+    readonly HashSet<string> jointOffsets=[];
     void OfferSetbacks()
     {
         if(offsets.Count==0||plan.HasFatalLoss)return;
@@ -197,9 +228,11 @@ internal sealed partial class Spatial
             if(walls.Query(box).Any(e=>Assembly3dGeometry.Intersects(poly,Outline(e))||
                 Assembly3dGeometry.Join(s,e,out _,out _))||solids.Query(box).Any()||columns.Query(box).Any()||
                 rails.Query(box).Any())continue;
+            bool joint=jointOffsets.Contains(s.Id);
+            if(joint)plan.Info("JOINT_OUTLINE");
             string id=r.GroupId;
             r.Walls.Add(w with {Id=$"W{r.Walls.Count+1}",GroupId=id});
-            r.Groups.Add(new(id,"wall_partition","外侧双线（需确认用途，已留门前）",1,
+            r.Groups.Add(new(id,"wall_partition",joint?"双引擎外侧双线（须确认）":"外侧双线（需确认用途，已留门前）",1,
                 ["medial_axis_double","measured_common_support","height_unconfirmed","offset_outline","projected_portal_clear"],s.Mid));
         }
     }

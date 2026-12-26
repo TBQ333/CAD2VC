@@ -140,7 +140,7 @@ internal sealed partial class Spatial
     }
 
     Result.Wall[] BayParts(List<BaySkin> skins,HashSet<string> own,Index<Seg> ink,Index<int> islandIx,
-        Index<Seg>? occupied=null)
+        Index<Seg>? occupied=null,bool openPanel=false)
     {
         var parts=new List<Result.Wall>();
         var motions=new List<Result.ReservedSwing>();
@@ -254,7 +254,7 @@ internal sealed partial class Spatial
                     hi=Math.Max(ordered[j].High,hi);
                     j++;
                 }
-                if(occupied==null||j>n+1||hi-lo>axis.Width)Cut(lo,hi,50);
+                if(openPanel||occupied==null||j>n+1||hi-lo>axis.Width)Cut(lo,hi,50);
                 n=j;
             }
             // Split a dense feed on each side independently. A few
@@ -295,7 +295,12 @@ internal sealed partial class Spatial
             double start=0,kept=0;
             void Keep(double a,double b)
             {
-                if(b-a<Math.Max(50,half)||Physical.Blocked(axis.A,u,a,b,half,exclude))return;
+                if(b-a<Math.Max(50,half))return;
+                if(Physical.Blocked(axis.A,u,a,b,half,exclude))
+                {
+                    if(openPanel)plan.Info("JOINT_PANEL_PHYSICAL_OBSTRUCTION");
+                    return;
+                }
                 var edge=axis with { A=axis.A+u*a,B=axis.A+u*b };
                 parts.Add(new("","",edge,"medial_axis_double",skin.Sources));
                 kept+=edge.Length;
@@ -308,7 +313,7 @@ internal sealed partial class Spatial
             Keep(start,length);
             if(kept<length*.45||parts.Count>1024)return [];
         }
-        if(observed<(occupied==null?2:1))return [];
+        if(!openPanel&&observed<(occupied==null?2:1))return [];
         bayMotion.AddRange(motions);
         return parts.ToArray();
     }

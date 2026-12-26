@@ -69,6 +69,7 @@ internal sealed partial class Spatial(Plan plan)
         MeasureSwingSymbols();
         LearnPartitions();
         LearnPassages();
+        if(plan.InferStrokes)plan.Survey=SemanticNet.SurveyPlan(plan);
         RoomsAndFences();
         Walls();
         AttachPerimeterSymbols();
@@ -86,6 +87,7 @@ internal sealed partial class Spatial(Plan plan)
         ReviewBoltedRails();
         OfferPairedBays();
         ProposeBends();
+        ResolvePanels();
         return r;
     }
 

@@ -46,6 +46,7 @@ internal static class Program
             long decodeMs=timer.ElapsedMilliseconds;
             plan.Dimensions=profile;
             plan.Review=mode=="batch";
+            plan.InferStrokes=ai=="on";
             var result=new Spatial(plan).Run();
             long spatialMs=timer.ElapsedMilliseconds;
             var catalog=EquipmentRecognition.Run(result,topview,!plan.HasFatalLoss&&

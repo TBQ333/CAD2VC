@@ -147,6 +147,9 @@ internal sealed partial class Spatial
             return false;
         }
         var network=WallNetwork(pairs,rawRailVeto,Conflicts);
+        var joint=ResolveBands(pairs,rawRailVeto,Conflicts,network,strokes,site);
+        network.UnionWith(joint);
+        var decided=joint.Select(p=>p.Axis.Id).ToHashSet();
         // Preserve the established local conflict IDs and review semantics
         // even when the raw-track precheck vetoes the same candidate earlier.
         // The blocked raw-source set also contains helper rails and is not a
@@ -203,6 +206,7 @@ internal sealed partial class Spatial
             r.Groups.Add(new(id,"wall_partition","有宽度的结构候选",members.Count,
                 [members[0].SourceKind,"measured_common_support","height_unconfirmed",
                     ..(members.Any(w=>measuredRuns.Contains(w.Edge.Id))?new[]{"anchored_partition_run"}:[]),
+                    ..(members.Any(w=>decided.Contains(w.Edge.Id))?new[]{"joint_wall_band"}:[]),
                     ..(members.Any(w=>exteriorEvidence.Contains(w.Edge.Id))?new[]{"exterior_rail_continuity"}:[])],members[0].Edge.Mid));
         }
         HashSet<(V,V)> emitted=[];

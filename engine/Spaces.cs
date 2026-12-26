@@ -164,7 +164,11 @@ internal sealed partial class Spatial
                 foreach(var s in actual) {markings.Add(s.Id);excludedBorders.Add(s.Id);}
                 continue;
             }
-            if(crossing||nearest>4500.000001)device=-1;
+            // Across a broad service aisle require independent equipment,
+            // a safety annotation and a measured, two-axis broken perimeter.
+            bool remote=nearest>4500.000001;
+            if(crossing||remote&&(!plan.Review||nearest>Math.Min(6000,Math.Sqrt(face.Area)*.28)||
+                supportedIslands.Count<2||!labels.Any(l=>l.Safety)))device=-1;
             if(inside&&!room)
             {
                 bool rhythm=actual.Any(e=>
@@ -184,6 +188,7 @@ internal sealed partial class Spatial
                 bool modules=ModularBoundary(actual,face);
                 var perimeter=device<0?new Perimeter(false,false,false,false):
                     PerimeterEvidence(actual,face,ticks,nearby,supportedIslands.Count,occupiedArea/face.Area);
+                if(remote&&(!perimeter.Complete||!perimeter.Pattern))device=-1;
                 bool veto=words.Query(face.Bounds.Grow(150)).Where(l=>l.Mark||l.Transport)
                     .Any(l=>face.Inside(l.At)||actual.Any(e=>e.Dist(l.At)<150));
                 bool swinging=face.Ring.Any(e=>e.Id[0]=='~'&&Hinge(e.A,e.B,60)!=null);
@@ -261,6 +266,8 @@ internal sealed partial class Spatial
                     }
                     plan.Info(veto?"FENCE_TRANSPORT_OR_MARK":device<0?"FENCE_HULL_OR_CLEARANCE":"FENCE_NO_WITNESS");
                     if(plan.Review&&crossing&&!veto&&!marked&&!swinging&&!anchored&&bays.Count<4096)bays.Add(face);
+                    if(plan.Review&&plan.Survey!=null&&device>=0&&!veto&&actual.Length==face.Ring.Length&&
+                        actual.Length<=128&&jointCells.Count<4096)jointCells.Add(face);
                     r.Local("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid,"fence_ring");
                 }
                 continue;
