@@ -1,14 +1,7 @@
-# Security Policy
+# Security
 
-## Reporting a Vulnerability
+Report security issues privately via GitHub Security Advisories rather than opening a public issue.
 
-If you discover a security issue in CAD2VC (for example, unsafe path handling, malformed DXF/DWG parser crashes, or unintended code execution risks when loading external components), please report it privately through GitHub's **Security Advisories** feature on this repository rather than opening a public issue.
+Visual Components `.vcmx` files can run embedded Python scripts when loaded. CAD2VC requires manual confirmation before loading external or local library components; only load assets from trusted sources.
 
-## Safe Component Loading Notice
-
-Visual Components `.vcmx` component files may execute embedded Python scripts when loaded inside Visual Components. CAD2VC enforces explicit user confirmation before loading user-specified or local library models — **only load `.vcmx` assets from sources you trust.**
-
-## Supported Versions
-
-- `main` (current `0.15.x` line): actively maintained
-- `stable/014` (`0.14.x`): historical reference branch
+`main` (`0.15.x`) receives fixes. `stable/014` is kept as a historical branch.
