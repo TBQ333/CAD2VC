@@ -1,61 +1,97 @@
-# CAD2VC 015
+# CAD2VC
 
-[015 设备自选、方向、批量替换和验收](docs/DELIVERY_REPORT_015.md) · 选择设备组，输入本机 VC 库名称或可信 VCMX 完整路径，点击「查找自选模型」。核实相对角后确认整组。点击「记住已摆设备的选型」保存，下次用「读取本组自选映射」复核。连续辊道需单独确认。014 保留在 stable/014。
+[![CI](https://github.com/TBQ333/CAD2VC/actions/workflows/ci.yml/badge.svg)](https://github.com/TBQ333/CAD2VC/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4.svg)](engine/CAD2VC.csproj)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](benchmarks/README.md)
 
-[014 设备识别与整组替换验收](docs/DELIVERY_REPORT_014.md) · 面板图纸分析及本机模型查找无固定时限，可手动取消。已摆设备改型时填写新方案，点「替换已摆设备整组」。
+English · [简体中文](README.zh-CN.md)
 
-**默认双引擎**。在「识别模式」保留「双」，由本地 AI 和几何引擎共同筛选多线墙、外围轮廓及工位隔板。分析后点「下一条 AI 建议」及「查看 AI 高亮切片」。填「几何」重新分析可仅用几何引擎。工位隔板和外轮廓需要分别确认。详见 [013 围墙、隔栏与复杂墙体验收](docs/DELIVERY_REPORT_013.md)。
+**CAD2VC** turns 2D factory floor plans (`.dwg` / `.dxf`) into validated, collision-checked 3D layouts inside **Visual Components 5.1 / 5.2** — combining an offline **.NET 8** geometry & spatial recognition engine, an optional local CPU AI filter, a strict blueprint JSON schema, and a safe zero-dependency **Python 3** Visual Components plugin.
 
-CAD2VC 从本地 DWG / DXF 读取工厂平面图，在 Visual Components 5.1 或 5.2 中布置墙、柱、门洞、隔栏和设备。几何处理在独立的 .NET 8 进程中完成。VC 端使用内置 Python 3、标准库和原生 API。
+---
 
-**014 已在 VC 5.2 Full 实测。** 一张真实厂房图生成 397 段墙、208 根柱、42 个带过梁的门洞，共 654 个结构实体。另确认 87 段开口隔栏与 139 个设备位置后共 932 个实体，其中设备为 45 个相似模型和 94 个占位体。测试中再追加 126 段可选外轮廓后共 1,058 件。默认保留用途待定的外侧双线和独立折墙，需单独确认才建模。详见 [010 围墙与门洞验收报告](docs/DELIVERY_REPORT_010.md)。
+## Why CAD2VC?
 
-## 在 VC 中使用
+Importing raw industrial CAD drawings into 3D factory simulation tools usually leaves engineers manually tracing hundreds of walls, columns, door openings, safety fences, and machine blocks. CAD2VC automates the safe parts with deterministic geometric proofs while keeping ambiguous items behind explicit human review, read-back verification, and full session rollback.
 
-1. 选择与已安装 VC 版本一致的 Windows x64 离线包。需要相似设备建议时选 Full，内附 4,311 条顶视特征，模型文件由本机提供。Lite 可指定兼容特征库，纯尺寸占位可以脱离模型库使用。安装、备份和回退见包内的 `README_INSTALL.md`。
-2. 新建空白布局，在主页的 Python 3 菜单打开「CAD2VC 一键布厂」。输入本机图纸路径，按图填入统一尺寸。可点「保存尺寸为本机默认」。修改参数后需重新分析。
-3. 可先用「分析图纸（只读）」查看摘要，或直接点「一键安全布置」。自动阶段只处理通过检查的对象。用「总览已摆模型」和「定位已摆的当前组」检查布局。已有结构的场景请勿重复叠加。
-4. 查看待选设备的局部图和朝向。按下表填写方案，点击「确认设备方案（R 反向）」。建议先确认需要本地模型的组，再为其余组填 `全部C`。
-5. 看过工位隔栏、滑门和过料口后，可点「批量确认全部开口隔栏」。如果已核对过图纸，在空白布局里可直接用「一键布置＋确认全部开口隔栏」完成结构和工位隔栏布置。双线工位隔板用墙高，立柱隔栏用栏高。设备 B/C 仍需单独确认。
-6. 外侧双线有时表示散水或投影。确认是墙时可通过「下一组」查看高亮局部图，逐组点「确认本组结构或隔栏」。所有待选外侧轮廓都确定是墙时才点「确认外侧双线和独立折墙为墙」。
-7. 需要调整可在当前会话撤销当前组，或清除本会话托管对象。满意后另存布局。重新打开已保存的布局时，不继承原插件会话的撤销权限。
+### Verified Capabilities (`v0.15`)
 
-| 输入 | 效果 |
-| --- | --- |
-| `B1`、`B2`、`B3` | 选择当前组实际列出的本地相似模型，保留模型原尺寸。核对用途、朝向和基点后确认。 |
-| `B1R` | 在第 1 个建议方向上再转 180°。其他候选同样可加 R。 |
-| `C` | 当前组按二维占地和统一高度生成占位体。 |
-| `G12=B1R,G20=C` | 一次确认多组。组号以本次识别为准。 |
-| `全部C` | 给所有尚未布置的可选设备组使用占位体，保留已经布置的模型。 |
-| `复用` | 用「记住已摆设备的选型」保存的本机方案匹配待选组，仍需确认。 |
+- **Native DWG / DXF decoding (`.NET 8` + `ACadSharp`)**: Extracts walls, columns, lintel-bearing openings (doors, rolling/sliding doors, windows, light curtains, conveyor pass-throughs), safety fences, work-cell dividers, and equipment footprints with strict provenance checks (`UNKNOWN_UNITS`, `UNRESOLVED_XREF`, `BLOCK_CYCLE`, etc.).
+- **3D pre-trimming & clearance proofs**: Resolves L/T/cross wall junctions, oblique cuts, column trims, and rotated/mirrored device poses before anything touches the 3D scene.
+- **Dual-engine mode (Geometry + Local AI)**: Optionally pairs the deterministic geometry engine with a lightweight local CPU classifier to triage multi-line walls, exterior contours, and open work-cell dividers — with interactive slice previews.
+- **Interactive equipment replacement & mapping reuse**: Search local Visual Components library models or trusted `.vcmx` components, verify orientation (`0°/90°/180°/270°` + front `+X` alignment), replace entire groups transactionally, persist chosen mappings, and rebuild contiguous straight roller conveyors.
+- **Read-back verification & safe rollback**: Visual Components plugin (`vc_plugin/`) checks placed bounds/angles, supports per-group undo, and cleans up only session-managed objects.
 
-默认值以毫米计。墙高 3000，柱高 3000，栏高 2000，门净高 2100，占位高 1600，单线墙厚 200。门净高不能超过墙高。二维图无法说明的高度属于项目假设。
+### Tested on Real Industrial Layouts (`VC 5.2`)
 
-## 识别边界
+- On a real factory floor plan (`014`–`015` validation runs): **397 wall segments, 208 columns, 42 lintel-bearing openings (654 structural entities)** plus **87 open work-cell dividers** and **140 equipment positions** (46 similar native models, 18 straight conveyor sections, 76 dimensionally accurate placeholders; **0 static collisions / 0 doorway intrusions** across 560,211 static checks and 44,478 doorway checks).
+- Sub-millimeter read-back fidelity (`< 0.01 mm` base center/height delta, `< 0.0001°` yaw delta).
+- *Note: No private factory drawings, proprietary layouts, or Visual Components binaries are included in this repository.*
 
-- 开口隔栏与闭合围栏分别计数。缺少支承的门位优先保留净空。开门范围依据原图平面轨迹计算，不代表机械运动、人员疏散或安全设计已经验收。
-- 设备相似度供选型参考，反射组独立处理。模型缺失、尺寸超界、方向证据不足时保留人工选择。设备占位体不含机械功能。
-- 014 在本地 CPU 上运行几何引擎与轻量分类网络，模型参数随包提供。[开源模型评估](ai_bench/README.md) 记录了接入条件和后续独立图纸测试方法。
-- 样例布局、图纸、切片、索引和测试记录留在本机。不要把这些资料加入源码仓库或通用安装包。
+---
 
-## 开发与验收
+## Architecture
 
-| 目录 | 职责 |
-| --- | --- |
-| [engine](engine/) | 解码、图元归属、结构网络、设备候选和三维预裁剪 |
-| [schemas](schemas/) | 引擎与 VC 插件之间的蓝图契约 |
-| [vc_plugin](vc_plugin/) | 只读校验、按需查找本机资产、分批装配、回读和撤销 |
-| [benchmarks](benchmarks/README.md) | 带标注的合成样本、分层测试和匿名结果比较 |
-| [tools](tools/) | 离线打包、安装、来源核验和版本切换 |
-
-在仓库根目录执行基础检查，需本机 .NET 8 SDK 和开发用 Python 3.11。
-
-```powershell
-dotnet build engine/CAD2VC.csproj -c Release
-dotnet engine/bin/Release/net8.0/CAD2VC.dll selftest
-py -3.11 -B -m unittest discover -s benchmarks -p "test*.py"
+```text
+  Local DWG / DXF
+        │
+        ▼
+  ┌─────────────────────────┐
+  │ engine/ (.NET 8 CLI)    │  ACadSharp decode · wall/column/opening/fence
+  │ CAD2VC.dll recognize    │  network · 3D pre-trim · optional local AI filter
+  └───────────┬─────────────┘
+              │  blueprint.v1.json  (contract in schemas/)
+              ▼
+  ┌─────────────────────────┐
+  │ vc_plugin/ (Python 3)   │  Read-only validation · local asset lookup ·
+  │ Visual Components 5.1/2 │  batched placement · read-back · group undo
+  └─────────────────────────┘
 ```
 
-同一图纸的两次分析可用 `py -3.11 -B benchmarks/placement_review.py new/blueprint.v1.json --compare old/blueprint.v1.json` 对比。这里统计可自动提交的对象、轴线长度和问题等级。VC 内的实摆、保存、重开和清场还需使用真机独立核验。
+| Directory | Responsibility |
+| --- | --- |
+| [`engine/`](engine/) | `.NET 8` CAD decoder, topology & spatial solver, 3D pre-trimming, CLI & self-tests |
+| [`schemas/`](schemas/) | Versioned blueprint JSON contract between engine and VC plugin |
+| [`vc_plugin/`](vc_plugin/) | Zero-dependency Visual Components Python 3 add-on (assembly, read-back, undo) |
+| [`benchmarks/`](benchmarks/README.md) | Synthetic labeled fixtures, unit tests, and anonymous diff/review tools |
+| [`ai_bench/`](ai_bench/README.md) | Local CPU classifier notes and open model evaluation workflow |
+| [`tools/`](tools/) | Packaging, install/uninstall, and version-switching scripts |
+| [`docs/`](docs/) | Architecture notes and milestone delivery/verification reports |
 
-[早期交付记录](docs/DELIVERY_REPORT.md) 与 [架构设计](docs/ARCHITECTURE.md) 保留了历史决策。[009 报告](docs/DELIVERY_REPORT_009.md) 记录了当时的验证范围。010 版的基准、操作和限制见 [010 验收报告](docs/DELIVERY_REPORT_010.md)。
+---
+
+## Quick Start (Build & Test)
+
+**Prerequisites**: [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) and Python 3.11+ (stdlib only).
+
+```bash
+# 1. Build the geometry engine (warnings treated as errors)
+dotnet build engine/CAD2VC.csproj -c Release
+
+# 2. Run the built-in geometry, topology, and safety self-test suite
+dotnet engine/bin/Release/net8.0/CAD2VC.dll selftest
+
+# 3. Run the synthetic Python benchmark & regression unit tests (94 tests)
+python -B -m unittest discover -s benchmarks -p "test*.py"
+```
+
+Compare two blueprint runs on any drawing:
+
+```bash
+python -B benchmarks/placement_review.py new/blueprint.v1.json --compare old/blueprint.v1.json
+```
+
+For Visual Components 5.1 / 5.2 usage instructions, see the [Chinese User Guide](README.zh-CN.md) and [`docs/DELIVERY_REPORT_015.md`](docs/DELIVERY_REPORT_015.md).
+
+---
+
+## Safety & Asset Notice
+
+- This repository contains **source code, schemas, synthetic test fixtures, and documentation only**. It does **not** redistribute Visual Components software, official eCatalog libraries, customer CAD drawings, or private layouts.
+- Loading external `.vcmx` components inside Visual Components can execute embedded Python scripts — CAD2VC requires explicit confirmation before loading user-specified assets. See [SECURITY.md](SECURITY.md).
+
+## Contributing & License
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+CAD2VC is released under the [MIT License](LICENSE).

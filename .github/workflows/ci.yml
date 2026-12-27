@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build CAD2VC geometry engine (Release)
+        run: dotnet build engine/CAD2VC.csproj -c Release --nologo
+
+      - name: Run CAD2VC engine self-tests
+        run: dotnet engine/bin/Release/net8.0/CAD2VC.dll selftest
+
+      - name: Run synthetic benchmark unit tests
+        run: python -B -m unittest discover -s benchmarks -p "test*.py"
