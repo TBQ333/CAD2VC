@@ -1,6 +1,10 @@
-# CAD2VC 015 · Visual Components @VC_VERSION@ · @EDITION@
+# CAD2VC 016 · Visual Components @VC_VERSION@ · @EDITION@
 
 适用 Windows x64 和已获许可的 Visual Components @VC_VERSION@。自带 .NET 8 运行时，VC 使用自带 Python 3。所有计算在本机完成。
+
+## 候选复核
+
+分析后点“导出当前候选复核表”，复制面板中的路径查看本机 CSV。按 50 米分区排查。将 G 组号填入问题号栏，可点“打开复核组切片”。黄色高亮表示关联源线。填干扰、遗漏、已核实或重开，点“记录本组判断并更新表”。判断保存在当前用户目录，按图纸摘要和候选证据隔离。换模、撤销或清场后重新导出以更新实摆状态。复核结论不会触发摆放。请勿公开包含现场坐标的 CSV 或切片。
 
 ## 设备自选和整组替换
 

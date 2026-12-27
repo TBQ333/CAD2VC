@@ -127,6 +127,7 @@ internal sealed partial class Assembly3d
                     Evidence=evidence,Label=label});
             }
         }
+        r.Track(groupId,wall.Sources,reason);
         r.Walls[wallIndex]=wall with {GroupId=groupId,Status=Result.Red};
         r.Warn("AMBIGUOUS_GEOMETRY",wall.Edge.Mid,groupId,detail:reason);
         for(int j=r.Openings.Count-1;j>=0;j--)

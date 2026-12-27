@@ -109,6 +109,9 @@ internal sealed class Diagram(Result r)
             var delta=o.Axis*(o.Width*.5);
             Stroke(new(o.Center-delta,o.Center+delta,o.Id),"f28f9f",90);
         }
+        if(focus!=null)
+            foreach(var s in geometry.Query(clip).Take(25000).Where(s=>r.Highlight(focus,s.Id)).Take(512))
+                Stroke(s,"ffca72",55);
         if(suggestion is {} ai)Stroke(ai,"ffda51",110);
         sb.Append("</g><text x='-7260' y='7180' fill='#eee' font-size='240'>15 m | plan candidates only</text></svg>");
         Program.Atomic(path,Encoding.UTF8.GetBytes(sb.ToString()));

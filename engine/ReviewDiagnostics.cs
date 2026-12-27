@@ -53,11 +53,14 @@ internal sealed partial class Result
         // blockers and a representative cutout per diagnostic class.
         var contours=active.Where(g=>g.Evidence.Contains("offset_outline")||g.Evidence.Contains("isolated_return"))
             .Take(96).Select(g=>(g.Id,g.Focus)).ToArray();
-        return urgent.Take(5).Concat(dividers.Take(10).Select(g=>(g.Id,g.Focus)))
+        var main=urgent.Take(5).Concat(dividers.Take(10).Select(g=>(g.Id,g.Focus)))
             .Concat(equipment.Take(40)).Concat(urgent.Take(8)).Concat(contours)
             .Concat(other.Take(18)).Concat(urgent).Concat(equipment).Concat(other)
             .Concat(Issues.GroupBy(i=>i.Detail).Select(g=>(g.First().Id,g.First().Position)))
             .Concat(Groups.Select(g=>(g.Id,g.Focus))).Concat(Issues.Select(i=>(i.Id,i.Position)))
             .DistinctBy(t=>t.Item1).Take(64+contours.Length);
+        if(!Source.Review)return main;
+        return main.Concat(Groups.Where(g=>g.Status==Red).Take(512).Select(g=>(g.Id,g.Focus)))
+            .DistinctBy(t=>t.Item1);
     }
 }

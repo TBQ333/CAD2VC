@@ -254,7 +254,9 @@ class Panel:
                 ("option", "填 B1/C/全部C/复用", ""),
                 ("overview", "组与问题摘要", ""),
                 ("preview", "安全预览与默认高度", self.session.preview_summary()),
-                ("issue", "问题号（相机与局部 SVG）", ""),
+                ("issue", "问题号或复核组号", ""),
+                ("judgement","人工判断 干扰/遗漏/已核实/重开",""),
+                ("report","本次候选复核表路径",""),
                 ("topview", "可选顶视库覆盖（空白优先包内库）", ""),
                 ("assets", "本机资产索引 JSON（留空读缓存，不扫盘）", "")):
             p = cmd.Properties[label]
@@ -293,6 +295,9 @@ class Panel:
                 ("确认外侧双线和独立折墙为墙", self.session.confirm_outlines),
                 ("记住已摆设备的选型", self._save_choices),
                 ("撤销当前组", lambda:self.session.undo_group(self.value("group").upper())),
+                ("导出当前候选复核表", self._candidate_review),
+                ("记录本组判断并更新表", lambda:self._candidate_review(True)),
+                ("打开复核组切片", self._candidate_slice),
                 ("导航所填问题", lambda:self.session.pick_issue(self.value("issue"))),
                 ("打开所填问题的 15m 切片", lambda:self.session.pick_issue(self.value("issue"), True)),
                 ("取消当前任务", self.session.cancel),
@@ -305,6 +310,8 @@ class Panel:
                 notice = None
                 try:
                     result = action()
+                    if text in ("导出当前候选复核表","记录本组判断并更新表"):
+                        notice="已更新 {} 组，文件见复核表路径".format(result)
                     if text == "记住已摆设备的选型":
                         notice = "已处理 {} 组，自选模型请读取本组自选映射，B/C 填复用".format(result)
                     if text == "保存尺寸为本机默认":
@@ -361,6 +368,7 @@ class Panel:
             "MAPPING_UNAVAILABLE": "本机选型记录不可用，未覆盖原文件",
             "NO_TRANSPORT":"本组缺少可连接的输送段证据",
             "PICK_FIRST":"先选择设备组并查找模型，核对显示路径后确认",
+            "REVIEW_DECISION":"请填写复核表组号，并填干扰、遗漏、已核实或重开",
             "PICK_ANGLE":"填 0、90、180、270，或填对齐将模型 +X 指向操作面、对接侧或出料方向",
             "MISSING_DIRECTION":"组内存在流向不明或工艺侧证据不足的设备，请人工指定角度",
             "MODEL_FILE_CHANGED":"模型身份或文件已变更，请重新选型",
@@ -554,11 +562,22 @@ class Panel:
         if len(mapping) > 4096:
             raise self._err("MAPPING_UNAVAILABLE")
         home = self._workspace()
-        self._store_custom()
         target = home/"equipment-choices.v1.json"
+        previous=self._custom_map()
         with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=home, delete=False) as f:
             json.dump(mapping, f, sort_keys=True)
-        os.replace(f.name, target)
+        try:
+            self._store_custom()
+            try:
+                os.replace(f.name, target)
+            except OSError:
+                # Restore the custom half if the legacy choices file was locked.
+                with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=home, delete=False) as old:
+                    json.dump(previous,old,sort_keys=True)
+                os.replace(old.name,self._custom_file())
+                raise
+        finally:
+            Path(f.name).unlink(missing_ok=True)
         self._mapping = mapping
         self._focus()
         return len(choices)
@@ -673,6 +692,50 @@ class Panel:
             raise self._err("NO_SLICE")
         self.session.opener(bp.semantic_slice(self._ai_pos))
 
+    def _candidate_review(self, save=False):
+        import csv, json, tempfile
+        self.session._ready()
+        bp=self.session.blueprint
+        if bp is None:raise self._err("BLUEPRINT_REQUIRED")
+        rows=bp.candidate_report(self.session.placement.verified_owners())
+        if not rows:raise self._err("NO_SLICE")
+        home=self._workspace()
+        token=bp.review_key()
+        file=home/("review-"+token+".json")
+        decisions={}
+        if file.exists():
+            with self._safe(file).open("rb") as f:
+                decisions=json.loads(f.read(1048577))
+            if type(decisions)!=dict or len(decisions)>8192:raise ValueError()
+        labels=("干扰","遗漏","已核实")
+        if save:
+            group=self.value("issue").upper()
+            choice=self.value("judgement")
+            if group not in {r[1] for r in rows} or choice not in (*labels,"重开"):
+                raise self._err("REVIEW_DECISION")
+            if choice=="重开":decisions.pop(group,None)
+            else:decisions[group]=choice
+            with tempfile.NamedTemporaryFile("w",dir=home,encoding="ascii",delete=False) as f:
+                json.dump(decisions,f,sort_keys=True)
+            os.replace(f.name,file)
+        # User annotations never change the engine status or authorize placement.
+        target=home/("review-"+token+".csv")
+        with tempfile.NamedTemporaryFile("w",dir=home,encoding="utf-8-sig",newline="",delete=False) as f:
+            writer=csv.writer(f)
+            writer.writerow(["50米分区","组号","类型","原因","本次装配","关联源数","源总数","关联构件","已摆构件","X毫米","Y毫米","人工结论"])
+            for row in rows:
+                decision=decisions.get(row[1])
+                writer.writerow([*row,decision if decision in labels else "待核"])
+        os.replace(f.name,target)
+        self._set("report",str(target))
+        return len(rows)
+
+    def _candidate_slice(self):
+        self.session._ready()
+        bp=self.session.blueprint
+        if bp is None:raise self._err("BLUEPRINT_REQUIRED")
+        self.session.opener(bp.slice(self.value("issue").upper()))
+
     def _view_group(self):
         bp = self.session.blueprint
         if bp is None:
@@ -732,6 +795,9 @@ class Panel:
         self._set("group", self._queue[0] if self._queue else "")
         self._set("option", "")
         self._set("issue", "")
+        if "report" in self._fields:
+            self._set("report","")
+            self._set("judgement","")
         self._mapping = {}
         if bp is None:
             self._set("review", "")

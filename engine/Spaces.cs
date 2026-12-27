@@ -271,13 +271,12 @@ internal sealed partial class Spatial
                         actual.Length<=128&&jointCells.Count<4096)jointCells.Add(face);
                     if(plan.Review&&device>=0&&!veto&&perimeter.Pattern&&!remote&&supportedIslands.Count==1&&
                         occupiedArea/face.Area is >=.1 and <=.8&&actual.Length==face.Ring.Length&&
-                        actual.Length is >=6 and <=16&&actual.All(s=>s.Width==0&&s.Length>=650&&
-                        plan.Dashed.Contains(s.Id)&&SameDiscipline(s.Id,actual[0].Id))&&
+                        actual.All(s=>s.Width==0&&plan.Dashed.Contains(s.Id)&&SameDiscipline(s.Id,actual[0].Id))&&
                         actual.Select(s=>s.Id).Distinct().Count()==actual.Length&&
-                        actual.Select((s,i)=>s.U.Cross(actual[(i+1)%actual.Length].U)).All(c=>Math.Abs(c)>.9999)&&
-                        actual.Select((s,i)=>s.U.Cross(actual[(i+1)%actual.Length].U)).Any(c=>c<-.99)&&guards.Count<=512)
-                        guards.Add(new(face,device));
-                    r.Local("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid,"fence_ring");
+                        GuardOutline(actual) is {Length:>0} outline&&guards.Count<=512)
+                        guards.Add(new(face,device,outline));
+                    r.Local("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid,"fence_ring",actual.Select(e=>e.Id),
+                        veto?"transport_or_mark":crossing?"clearance_conflict":remote?"remote_boundary":"weak_boundary");
                 }
                 continue;
             }
@@ -296,7 +295,7 @@ internal sealed partial class Spatial
                         !postIx.Query(face.Bounds.Grow(120)).Any()&&
                         !arcPoints[0].Query(face.Bounds.Grow(150)).Any())
                         plan.Info("UNLABELED_CLOSED_FACE");
-                    else r.Local("UNLABELED_CLOSED_FACE",actual[0].Mid);
+                    else r.Local("UNLABELED_CLOSED_FACE",actual[0].Mid,sources:actual.Select(e=>e.Id));
                 }
                 continue;
             }

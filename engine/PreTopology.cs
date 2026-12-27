@@ -94,11 +94,17 @@ internal sealed partial class Spatial
         quarantined.Add(tile);
         Hold(tile.Area.Mid,"LOCAL_DENSITY_CAP");
     }
-    void Hold(V p,string reason)
+    readonly Dictionary<Zone,string> bandHolds=[];
+    void Hold(V p,string reason,params string[] sources)
     {
         var tile=Zone.At(p);
-        if(!localized.Add((tile,reason))) return;
+        if(!localized.Add((tile,reason)))
+        {
+            if(reason=="AMBIGUOUS_MULTI_RAIL"&&bandHolds.TryGetValue(tile,out var g))r.Track(g,sources,reason);
+            return;
+        }
+        if(reason=="AMBIGUOUS_MULTI_RAIL")bandHolds[tile]=r.GroupId;
         plan.Info(reason);
-        r.Local(reason,p);
+        r.Local(reason,p,sources:sources);
     }
 }

@@ -141,6 +141,7 @@ internal static class Program
                 assumptionNote="height assumed"}),
             openings=r.Openings.Select(OpeningJson),
             equipment=r.Equipment.Select(e=>e.Json(axes)),
+            candidateReview=r.CandidateReview(),
             processHints=r.Flows.Values.Select(f=>new{ownerId=f.Owner,run=f.Run,segments=f.Segments,yawDeg=f.Direction,evidence=f.Evidence}),
             equipmentReview=r.ReviewFamilies.Select(f=>f.Json()),
             issues=r.Issues.Select(i=>new{id=i.Id,code=i.Code,summary=i.Detail==null?i.Code:i.Code+": "+i.Detail,

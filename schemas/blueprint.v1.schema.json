@@ -6,6 +6,149 @@
   "type": "object",
   "required": ["schemaVersion", "source", "units", "groups", "walls", "columns", "fences", "openings", "equipment", "issues"],
   "properties": {
+    "placement3D": {
+      "const": "BLUEPRINT_PARAMETER_ENVELOPES"
+    },
+    "requiresReview": {
+      "type": "boolean"
+    },
+    "assembly3d": {
+      "type": "object",
+      "required": [
+        "version",
+        "status",
+        "volumes",
+        "clashes",
+        "apertures",
+        "apertureIntrusions",
+        "automatic3dPlacementAllowed"
+      ],
+      "properties": {
+        "version": {
+          "const": "assembly3d.v1"
+        },
+        "status": {
+          "enum": [
+            "PARTIAL",
+            "ASSESSED"
+          ]
+        },
+        "volumes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "ownerId",
+              "role",
+              "status",
+              "zMinMm",
+              "zMaxMm"
+            ]
+          }
+        },
+        "clashes": {
+          "type": "array"
+        },
+        "apertures": {
+          "type": "array"
+        },
+        "apertureIntrusions": {
+          "type": "array"
+        },
+        "automatic3dPlacementAllowed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "processHints": {
+      "type": "array",
+      "maxItems": 8192,
+      "items": {
+        "type": "object",
+        "required": [
+          "ownerId",
+          "run",
+          "segments",
+          "yawDeg",
+          "evidence"
+        ],
+        "properties": {
+          "ownerId": {
+            "type": "string"
+          },
+          "run": {
+            "type": "string"
+          },
+          "segments": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "yawDeg": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "evidence": {
+            "enum": [
+              "operator",
+              "interface",
+              "axis_only",
+              "ports",
+              "conflicting_ports"
+            ]
+          }
+        }
+      }
+    },
+    "candidateReview": {
+      "type": "array",
+      "maxItems": 8192,
+      "items": {
+        "type": "object",
+        "required": [
+          "groupId",
+          "cause",
+          "positionMm",
+          "matched",
+          "sources",
+          "owners"
+        ],
+        "properties": {
+          "groupId": {
+            "type": "string",
+            "pattern": "^G[0-9]+$"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "positionMm": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number"
+            }
+          },
+          "matched": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sources": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "owners": {
+            "type": "array",
+            "maxItems": 1024,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "dimensionsMm": {
       "type": "object",
       "description": "Drawing defaults in millimetres. Explicit opening dimensions from source geometry take precedence. Door must not exceed wall height.",
@@ -164,6 +307,7 @@
         "required": ["groupId","signature","observed","eligible","reflected","widthMm","depthMm","options"],
         "properties": {
           "groupId":{"type":"string"}, "signature":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "similarSignatures":{"type":"array","maxItems":64,"items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
           "observed":{"type":"integer","minimum":1}, "eligible":{"type":"integer","minimum":1},
           "reflected":{"type":"boolean"},
           "widthMm":{"type":"number","minimum":300,"maximum":30000},

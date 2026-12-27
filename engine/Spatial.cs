@@ -28,10 +28,11 @@ internal sealed partial class Result(Plan plan)
         if(Issues.Count<4096) Issues.Add(new($"I{Issues.Count+1}",code,point,group,severity,detail));
         else Source.Miss("ISSUE_LIMIT");
     }
-    public void Local(string detail,V point,string kind="wall_partition")
+    public void Local(string detail,V point,string kind="wall_partition",IEnumerable<string>? sources=null,string? cause=null)
     {
         string group=GroupId;
         if(Groups.Count>=8192) {Source.Miss("GROUP_LIMIT");return;}
+        Track(group,sources??[],cause??detail);
         Groups.Add(new(group,kind,"需复核",0,[detail],point,Red));
         Warn("AMBIGUOUS_GEOMETRY",point,group,detail:detail);
     }

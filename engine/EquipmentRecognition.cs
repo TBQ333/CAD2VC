@@ -110,6 +110,8 @@ internal static class EquipmentRecognition
             }
             if(unsure.Count==0) continue;
             string review=r.GroupId;
+            var placed=good.Select(t=>t.Shape.Path).ToHashSet();
+            r.Track(review,group.Where(t=>!placed.Contains(t.Path)).Select(t=>t.Path),"exact_match_unresolved");
             r.Groups.Add(new(review,"equipment_family",family,0,
                 [..unsure.Keys,$"catalog_rows:{catalog.Rows.Count}",$"unresolved:{group.Count()-good.Count}"],
                 unsure.First().Value,Result.Red));

@@ -972,6 +972,17 @@ class VcHost:
         if camera is None:
             find=getattr(self.app,"findCamera",None)
             camera=find() if callable(find) else None
+        if camera is None:
+            # A single current view is unambiguous. Never create a camera
+            # or pick a user view arbitrarily in a multi-view layout.
+            views=getattr(world,"Views",None)
+            if views is not None:
+                it=iter(views)
+                view=next(it,None)
+                if view is not None and next(it,None) is None:
+                    candidate=getattr(view,"Camera",None)
+                    if getattr(candidate,"Eye",None) is not None:
+                        camera=candidate
         return camera
 
     def read_camera(self,world):

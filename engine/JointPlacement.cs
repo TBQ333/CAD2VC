@@ -51,16 +51,21 @@ internal sealed partial class Spatial
             if(!guide||unsafeBand)continue;
             bool Bearing(V point)
             {
+                // Union transverse intervals in the local medial frame. CAD
+                // nodes often split a single bearing at the centre guide.
+                var spans=new List<(double lo,double hi)>();
                 foreach(int i in site.Query(Box.Of(point,point).Grow(a.Width*.51)))
                 {
                     if(++work>500000)return false;
                     var e=strokes[i];
-                    if(!SameDiscipline(p.A.Id,e.Id)||plan.Dashed.Contains(e.Id)||e.Length<2*a.Width||
-                       Math.Abs(e.U.Dot(a.U))>.0001)continue;
-                    if(e.Dist(point)<.1&&e.Dist(point+a.U.Left*a.Width*.5)<.1&&
-                        e.Dist(point-a.U.Left*a.Width*.5)<.1)return true;
+                    if(!SameDiscipline(p.A.Id,e.Id)||plan.Dashed.Contains(e.Id)||
+                       Math.Abs(e.U.Dot(a.U))>.0001||Math.Abs((e.A-point).Dot(a.U))>=.1||
+                       Math.Abs((e.B-point).Dot(a.U))>=.1)continue;
+                    double x=(e.A-point).Dot(a.U.Left),y=(e.B-point).Dot(a.U.Left);
+                    spans.Add((Math.Min(x,y),Math.Max(x,y)));
+                    if(spans.Count>128)return false;
                 }
-                return false;
+                return ContinuousBearing(spans,a.Width);
             }
             if(Bearing(a.A)&&Bearing(a.B))result.Add(p);
         }

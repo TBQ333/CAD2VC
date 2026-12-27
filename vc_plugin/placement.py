@@ -140,6 +140,11 @@ class Placement:
             records.setdefault(role, set()).add(item.record["ownerId"])
         return {role:len(owners) for role, owners in records.items()}, frozenset(groups), bodies
 
+    def verified_owners(self):
+        active=self.host.world()
+        return {item.record["ownerId"] for item in self._own.values()
+                if item.world is active and self._verified(item,True)}
+
     def managed_owner_ids(self):
         """The active world only, and only roots this transaction published."""
         active = self.host.world()

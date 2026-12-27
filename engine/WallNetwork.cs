@@ -126,6 +126,18 @@ internal sealed partial class Spatial
     // A local band may be drawn with central seams or insulation. Require
     // a recurring measured width, true outer supports, corroboration from
     // the local wall network and no denser parallel array or opening.
+    static bool ContinuousBearing(List<(double lo,double hi)> spans,double width)
+    {
+        double lo=double.PositiveInfinity,hi=double.NegativeInfinity;
+        foreach(var s in spans.OrderBy(s=>s.lo))
+        {
+            if(s.lo>hi+.01)lo=s.lo;
+            hi=Math.Max(hi,s.hi);
+            if(lo<=-width*.5+.1&&hi>=width*.5-.1&&hi-lo>=2*width-.01)return true;
+        }
+        return false;
+    }
+
     HashSet<Strip> WallNetwork(List<Strip> pairs,HashSet<Strip> veto,Func<Strip,bool> conflicts)
     {
         HashSet<Strip> accepted=[];
@@ -151,6 +163,7 @@ internal sealed partial class Spatial
             double half=edge.Width*.5;
             HashSet<int> tracks=[];
             bool bad=false,start=false,end=false,capStart=false,capEnd=false;
+            List<(double lo,double hi)> left=[],right=[];
             int local=0;
             foreach(var index in site.Query(edge.Box.Grow(half+2)))
             {
@@ -167,6 +180,12 @@ internal sealed partial class Spatial
                     continue;
                 }
                 if(!SameDiscipline(p.A.Id,s.Id)||Math.Abs(s.U.Dot(u))>.002)continue;
+                if(plan.Review&&!plan.Dashed.Contains(s.Id)&&Math.Abs(s.U.Dot(u))<=.0001)
+                {
+                    var span=(Math.Min(x,y),Math.Max(x,y));
+                    if(Math.Max(Math.Abs(t0),Math.Abs(t1))<.1)left.Add(span);
+                    if(Math.Max(Math.Abs(t0-edge.Length),Math.Abs(t1-edge.Length))<.1)right.Add(span);
+                }
                 bool cap=Math.Min(x,y)<=-half+.1&&Math.Max(x,y)>=half-.1;
                 bool touch=Math.Min(Math.Abs(Math.Abs(x)-half),Math.Abs(Math.Abs(y)-half))<.1;
                 if(!cap&&!touch)continue;
@@ -174,7 +193,12 @@ internal sealed partial class Spatial
                 if(Math.Abs(t0-edge.Length)<.1){end=true;capEnd|=cap;}
             }
             if(visits>2_000_000){plan.Info("PARTITION_NETWORK_BUDGET");break;}
-            if(bad||!start||!end)continue;
+            if(bad)continue;
+            // A centreline split can hide both bearings. Do not infer a
+            // free end, stretch either skin or close a measured break.
+            if(left.Count is >=2 and <=128&&ContinuousBearing(left,edge.Width))start=capStart=true;
+            if(right.Count is >=2 and <=128&&ContinuousBearing(right,edge.Width))end=capEnd=true;
+            if(!start||!end)continue;
             if(!capStart&&!capEnd&&edge.Length<2000)continue;
             if(tracks.Count==2&&(!capStart||!capEnd))continue;
             proposals.Add((p,(capStart?2:0)+(capEnd?2:0)+(tracks.Count==0?1:0)));

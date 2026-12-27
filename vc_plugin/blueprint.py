@@ -282,6 +282,20 @@ class Blueprint:
             require(asm["automatic3dPlacementAllowed"] is False, "PARTIAL_AUTOMATIC_CONTRADICTION")
         self._volumes = _index(_rows(asm, "volumes", 200000))
         self._segments = _index(_rows(asm, "fenceSegments", 200000))
+        self._candidates=_rows(data,"candidateReview",8192) if "candidateReview" in data else []
+        seen=set()
+        for a in self._candidates:
+            key=_id(a["groupId"])
+            _xy(a["positionMm"])
+            require(key not in seen and re.fullmatch("G[0-9]+",key) and
+                    isinstance(a["cause"],str) and re.fullmatch("[A-Za-z0-9_]{1,96}",a["cause"]) and
+                    type(a["sources"]) is int and type(a["matched"]) is int and
+                    0<=a["matched"]<=a["sources"] and isinstance(a["owners"],list) and
+                    len(a["owners"])<=1024 and all(isinstance(k,str) and re.fullmatch("[A-Za-z][0-9]+",k)
+                    and k in self._owners for k in a["owners"]), "REVIEW_LINK")
+            seen.add(key)
+        if "candidateReview" in data:
+            require(seen=={g for g,r in self._groups.items() if r["status"]=="RED_UNRESOLVED"},"REVIEW_LINK")
         self._validate_assembly()
         self._column_jambs()
         self._validate_structural_clearances(data)
@@ -1125,6 +1139,37 @@ class Blueprint:
         target = safe_path(self.path.parent / "slices" / ("{}-AI{}.svg".format(self._source["sha256"][:12], index+1)))
         _validate_svg(target)
         return target
+
+    def review_key(self):
+        # Different inputs or candidate order/geometry cannot inherit a verdict.
+        text=json.dumps([self._source["sha256"],self._candidates],sort_keys=True,separators=(",",":"))
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def candidate_report(self, live):
+        result=[]
+        for a in self._candidates:
+            key=a["groupId"]
+            x,y=a["positionMm"]
+            ids=set(a["owners"])
+            placed=ids.intersection(live)
+            kind=self._groups[key]["kind"]
+            cause=a["cause"]
+            state="待核"
+            if cause in ("transport_or_mark","clearance_conflict","APERTURE_OBSTRUCTION"):
+                state="安全拦截"
+            elif cause=="column_occupies" and placed:
+                state="实测柱已覆盖"
+            elif ids and not placed:
+                state="关联方案未摆"
+            elif placed and kind=="equipment_family":
+                state=("全组位置已摆，型号待核" if placed==ids and len(ids)==a["matched"]==a["sources"]
+                       else "部分位置已摆")
+            elif placed:
+                state="共用图元，边界待核"
+            region="X{} Y{}".format(math.floor(x/50000),math.floor(y/50000))
+            result.append((region,key,kind,cause,state,a["matched"],a["sources"],
+                           " ".join(sorted(ids))," ".join(sorted(placed)),x,y))
+        return sorted(result)
 
     def slice(self, issue_id):
         issue = self._issues.get(issue_id) or self._groups.get(issue_id)

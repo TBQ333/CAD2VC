@@ -160,7 +160,7 @@ internal sealed partial class Spatial
             if(reportedAmbiguity.Add(p.A.Id))
             {
                 plan.Info("MULTI_RAIL_WITNESS");
-                Hold(p.Axis.Mid,"AMBIGUOUS_MULTI_RAIL");
+                Hold(p.Axis.Mid,"AMBIGUOUS_MULTI_RAIL",p.A.Id,p.B.Id);
             }
             reportedAmbiguity.Add(p.B.Id);
             uncertain.Add(p.A.Id);uncertain.Add(p.B.Id);
