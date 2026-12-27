@@ -257,7 +257,11 @@ internal sealed partial class Spatial
                          fragments.All(w=>w.Edge.Length>=500)?
                          new[]{"explicit_room_label"}:[])],face.Ring[0].Mid));
         }
-        if(blocked.Count==0)SymmetricReturns(pairs,rawRailVeto,Veto);
+        if(blocked.Count==0)
+        {
+            SymmetricReturns(pairs,rawRailVeto,Veto);
+            OfferBackedSections(pairs,Veto);
+        }
     }
 
 }

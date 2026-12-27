@@ -1,6 +1,12 @@
-# CAD2VC 017 · Visual Components @VC_VERSION@ · @EDITION@
+# CAD2VC 018 · Visual Components @VC_VERSION@ · @EDITION@
 
 适用 Windows x64 和已获许可的 Visual Components @VC_VERSION@。自带 .NET 8 运行时，VC 使用自带 Python 3。所有计算在本机完成。
+
+## 双路径与本地反馈
+
+「双」模式在本机 CPU 分析矢量线段和局部占用图。「几何」模式关闭 AI。大图仅评估预算内的候选，超限或推理失败时保留几何路径。设备类型建议需要核对，只有通过原有尺寸、朝向、净空检查的模型才会进入候选。多线墙的补全段只进入安全预览。
+
+在复核表中记录人工判断后，双引擎模式会在本机运行目录保存 `context-review.v1.local`。同类记录至少三条且占比达八成才显示历史建议。「重开」撤销该组贡献，建议不会触发自动放置。学习仅用于复核表，不修改神经网络权重。要清除本机历史，关闭面板后删除此缓存及不再需要的对应 review 判断文件。
 
 ## 单位与墙体核对
 

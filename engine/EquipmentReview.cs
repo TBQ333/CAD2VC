@@ -168,7 +168,9 @@ internal sealed partial class Assembly3d
             if(!signatures.Add(sig)){r.Source.Info("DUPLICATE_FAMILY_SIGNATURE");continue;}
             string group=r.GroupId;
             var prediction=shapeSearch.Classify(sample,r.Source.InferStrokes);
-            var options=shapeSearch.Suggest(sample,prediction);
+            var context=r.Source.Survey!=null?ContextNet.Equipment(sample):default;
+            var role=ContextNet.DeviceRole(context,prediction.Kind);
+            var options=shapeSearch.Suggest(sample,prediction,context.Score>=.98?role:null);
             r.Source.Info("DEVICE_CLASS_"+prediction.Basis.ToUpperInvariant(),g.Count());
             r.ReviewFamilies.Add(new(group,sig,sample,counts[g.Key],g.Count(),options,prediction));
             r.Groups.Add(new(group,"equipment_family",g.Key,g.Count(),

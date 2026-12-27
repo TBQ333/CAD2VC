@@ -78,6 +78,7 @@ internal sealed partial class Spatial(Plan plan)
         EmbeddedColumns();
         r.BindColumnFills();
         ResolveRightAngles();
+        ContextJunctions();
         BindMeasuredSwings();
         Gaps();
         Promote();

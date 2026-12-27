@@ -125,7 +125,7 @@ internal sealed partial class ReviewModel(TopviewCatalog catalog)
         return f;
     }
 
-    public List<Result.SimilarModel> Suggest(EquipmentOccurrence shape,Vote? vote=null)
+    public List<Result.SimilarModel> Suggest(EquipmentOccurrence shape,Vote? vote=null,string? contextRole=null)
     {
         var result=new List<Result.SimilarModel>();
         vote??=Classify(shape,false);
@@ -227,7 +227,10 @@ internal sealed partial class ReviewModel(TopviewCatalog catalog)
             ranked.Add(((Named(row)?.04:0)+actual*.68+fit*.30+Math.Min(.02,Math.Abs(delta)*.1),
                 new(row,role,forward?turn:turn+2,actual,Math.Abs(delta))));
         }
-        foreach(var item in ranked.OrderByDescending(t=>t.score).ThenBy(t=>t.option.Model.Key,StringComparer.Ordinal))
+        // Weighted prior only among previously qualified, rigid alternatives.
+        // Geometry still determines the pose, mirror policy and clearances.
+        foreach(var item in ranked.OrderByDescending(t=>t.score+(vote.Kind=="unknown"&&
+            t.option.Role==contextRole ? .025 : 0)).ThenBy(t=>t.option.Model.Key,StringComparer.Ordinal))
         {
             if(result.Any(x=>x.Model.Key==item.option.Model.Key))continue;
             if(result.Count>0&&result[0].Role!=item.option.Role)continue;

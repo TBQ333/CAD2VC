@@ -38,6 +38,8 @@ internal static partial class SemanticNet
             WritePoint(output,v.Axis.A);WritePoint(output,v.Axis.B);
             output.Write(v.Axis.Width);output.Write(v.Label);output.Write(v.Score);
             output.Write(v.Supports);output.Write(v.Bars);
+            output.Write(v.Context.Label);output.Write(v.Context.Score);
+            output.Write(v.Context.Gate);output.Write(v.Adjusted);
         }
         return 0;
     }
@@ -74,7 +76,10 @@ internal static partial class SemanticNet
                 for(int i=0;i<count;i++)
                 {
                     var s=new Seg(ReadPoint(r),ReadPoint(r),"ai",r.ReadDouble());
-                    var v=new Vote(s,r.ReadInt32(),r.ReadDouble(),r.ReadInt32(),r.ReadInt32());
+                    var v=new Vote(s,r.ReadInt32(),r.ReadDouble(),r.ReadInt32(),r.ReadInt32(),
+                        new(r.ReadInt32(),r.ReadDouble(),r.ReadDouble()),r.ReadBoolean());
+                    if(v.Context.Label is <0 or >=8||!(v.Context.Score>=0&&v.Context.Score<=1&&
+                       v.Context.Gate>=0&&v.Context.Gate<=1))throw new InvalidDataException();
                     if(v.Label is <0 or >2||!(v.Score>=0&&v.Score<=1)||!(s.Width>0&&s.Length>0))
                         throw new InvalidDataException();
                     list.Add(v);

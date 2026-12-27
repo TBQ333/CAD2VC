@@ -636,6 +636,11 @@ class Panel:
                      "positioner":"变位机","conveyor":"输送机","rack":"料架","cart":"物料车","track":"导轨",
                      "workstation":"工作台","container":"载具","packaging":"包装机","rail_frame":"辊列或框架"}
             text += " · "+kinds.get(f.get("semanticClass"),"类型待核")
+            info = getattr(self.session.blueprint, "semantic", None) or {}
+            if info.get("model") == "ContextNet-1":
+                for hint in info["devices"]:
+                    if hint["group"] == gid:
+                        text += " · 双路径建议 {}，请核对".format(kinds[hint["role"]])
             if f.get("semanticSource")=="conflict":
                 text += " · 图名与模型库冲突"
             if gid in self.session.choices:
@@ -676,15 +681,24 @@ class Panel:
                       else ("AI 不可用，已回退几何" if bp else "待分析"))
             return
         rows = info["items"]
+        mode = ("双路径 {} 对".format(info["evaluated"]) if info.get("model")=="ContextNet-1" else "双引擎")
+        if info["limited"]:
+            mode += "(局部限量)"
         if not rows:
-            self._set("semantic", "双引擎 · {} 对线段 · 无重点建议".format(info["scanned"]))
+            self._set("semantic", "{} · {} 对线段 · 无重点建议".format(mode,info["scanned"]))
             return
         self._ai_pos = (self._ai_pos + move) % len(rows)
         row = rows[self._ai_pos]
         label = ("墙线", "隔栏", "框线或标线")[row["label"]]
         reason = {"conflict":"分歧", "outline":"外线", "candidate":"新增线索"}[row["reason"]]
+        if info.get("model")=="ContextNet-1" and row["confidence"]>=.92:
+            # A stroke window lacks a whole device footprint. Detailed
+            # equipment labels are shown only after family-level checks.
+            context = ("墙","隔栏","干扰")[row["context"]] if row["context"]<3 else "设备局部轮廓"
+            if row["context"]!=row["label"]:
+                reason += " · 图块疑似" + context
         self._set("semantic", "{} {}/{} · {} {} {} · 得分 {:.3f}".format(
-            "双引擎(局部限量)" if info["limited"] else "双引擎", self._ai_pos+1,
+            mode, self._ai_pos+1,
             len(rows), reason, row["group"] or "", label, row["score"]))
 
     def _ai_open(self):
@@ -720,14 +734,21 @@ class Panel:
             with tempfile.NamedTemporaryFile("w",dir=home,encoding="ascii",delete=False) as f:
                 json.dump(decisions,f,sort_keys=True)
             os.replace(f.name,file)
+        hints = {}
+        if getattr(bp, "semantic", None):
+            from vc_plugin.blueprint import local_review_hints
+            try:
+                hints = local_review_hints(home,self._safe,token,rows,decisions)
+            except (OSError,ValueError,TypeError,RecursionError):
+                self._notice("本地反馈不可用，仍保留人工判断")
         # User annotations never change the engine status or authorize placement.
         target=home/("review-"+token+".csv")
         with tempfile.NamedTemporaryFile("w",dir=home,encoding="utf-8-sig",newline="",delete=False) as f:
             writer=csv.writer(f)
-            writer.writerow(["50米分区","组号","类型","原因","本次装配","关联源数","源总数","关联构件","已摆构件","X毫米","Y毫米","人工结论"])
+            writer.writerow(["50米分区","组号","类型","原因","本次装配","关联源数","源总数","关联构件","已摆构件","X毫米","Y毫米","本机同类参考","人工结论"])
             for row in rows:
                 decision=decisions.get(row[1])
-                writer.writerow([*row,decision if decision in labels else "待核"])
+                writer.writerow([*row,hints.get(row[1],""),decision if decision in labels else "待核"])
         os.replace(f.name,target)
         self._set("report",str(target))
         return len(rows)

@@ -173,6 +173,56 @@ def _validate_svg(path):
                         for value in element.attrib.values())
                 and all("url" not in value.lower() and "javascript" not in value.lower()
                         for value in element.attrib.values()), "SVG_ACTIVE_CONTENT")
+def local_review_hints(home, safe, token, rows, decisions):
+    """Local categorical frequency learner. No authority over geometry."""
+    import tempfile
+    from collections import Counter, defaultdict
+    labels = ("干扰", "遗漏", "已核实")
+    cache = home/"context-review.v1.local"
+    memory = {}
+    if cache.exists():
+        with safe(cache).open("rb") as f:
+            data = json.loads(f.read(2_000_001))
+        if not isinstance(data, dict) or len(data)>8192:
+            raise ValueError("invalid feedback")
+        for k, v in data.items():
+            if (isinstance(k,str) and _SHA.fullmatch(k) and isinstance(v,list) and len(v)==2
+                    and isinstance(v[0],str) and _SHA.fullmatch(v[0]) and v[1] in labels):
+                memory[k] = v
+
+    keys = {}
+    before = memory.copy()
+    for row in rows:
+        _, gid, kind, cause, state, matched, count, owners = row[:8]
+        # Only the group type, evidence and coverage bins transfer across files.
+        signature = (kind,cause,state,min(count,8),min(matched,8),min(len(owners.split()),4))
+        bucket = hashlib.sha256(repr(signature).encode()).hexdigest()
+        keys[gid] = bucket
+        identity = hashlib.sha256((token+"/"+gid).encode()).hexdigest()
+        if decisions.get(gid) in labels:
+            memory[identity] = [bucket,decisions[gid]]
+        else:
+            memory.pop(identity,None)
+    if before != memory:
+        memory = dict(list(memory.items())[-8192:])
+        with tempfile.NamedTemporaryFile("w",dir=home,encoding="ascii",delete=False) as f:
+            json.dump(memory,f)
+        os.replace(f.name,cache)
+    counts = defaultdict(Counter)
+    for bucket, choice in memory.values():
+        counts[bucket][choice] += 1
+    hints = {}
+    for gid,bucket in keys.items():
+        votes = counts.get(bucket)
+        if not votes or gid in decisions:
+            continue
+        choice,n = votes.most_common(1)[0]
+        total = sum(votes.values())
+        if n>=3 and n>=.8*total:
+            hints[gid] = "同类历史 {} ({}/{})".format(choice,n,total)
+    return hints
+
+
 class Blueprint:
     @classmethod
     def load(cls, path, expected_sha=None):
@@ -1005,6 +1055,12 @@ class Blueprint:
             length = math.dist(_xy(row.get("startMm")), _xy(row.get("endMm")))
             if kind == "walls":
                 source = row.get("sourceKind")
+                if source == "backed_section":
+                    return (self._has_profile and g["kind"] == "wall_partition" and g["memberCount"] == 1
+                            and row["status"] == "ASSUMED_PREVIEW" and sourced(row, 3) and len(row["sourceIds"]) == 3
+                            and tags == {source, "internal_guide", "height_unconfirmed"}
+                            and in_range(row.get("thicknessMm"), 79.99, 550.01) and length >= 5*row["thicknessMm"]
+                            and row.get("elevationMm") == 0)
                 if source == "symmetric_section":
                     return (self._has_profile and g["kind"] == "wall_partition" and g["memberCount"] == 1
                             and row["status"] == "ASSUMED_PREVIEW" and sourced(row, 3) and len(row["sourceIds"]) <= 192
@@ -1127,7 +1183,7 @@ class Blueprint:
         try:
             path = safe_path(self.path.with_suffix(".semantic.json"))
             data = json.loads(_bounded_read(path, 65536), object_pairs_hook=_pairs, parse_constant=_nonfinite)
-            require(data["model"] == "StrokeNet-1" and data["sha"] == self._source["sha256"]
+            require(data["model"] in ("StrokeNet-1","ContextNet-1") and data["sha"] == self._source["sha256"]
                     and type(data["limited"]) is bool and type(data["scanned"]) is int
                     and 0 <= data["scanned"] <= 30000 and type(data["items"]) is list
                     and len(data["items"]) <= min(48, data["scanned"]), "INVALID_AI")
@@ -1136,6 +1192,18 @@ class Blueprint:
                         and (row["group"] is None or row["group"] in self._groups)
                         and type(row["label"]) is int and 0 <= row["label"] <= 2
                         and type(row["score"]) in (int, float) and .9 <= row["score"] <= 1, "INVALID_AI")
+            if data["model"] == "ContextNet-1":
+                devices = data.get("devices")
+                require(type(devices) is list and len(devices)<=128 and
+                        type(data.get("evaluated")) is int and 0<=data["evaluated"]<=data["scanned"], "INVALID_AI")
+                for item in data["items"]:
+                    require(type(item["context"]) is int and 0<=item["context"]<8 and
+                            type(item["confidence"]) in (int,float) and 0<=item["confidence"]<=1,"INVALID_AI")
+                for item in devices:
+                    require(type(item) is dict and item["group"] in self._groups and
+                            self._groups[item["group"]]["kind"]=="equipment_family" and
+                            item["role"] in ("robot","machine","rack","workstation","conveyor") and
+                            type(item["score"]) in (int,float) and .92<=item["score"]<=1, "INVALID_AI")
             self.semantic = data
         except (OSError, KeyError, ValueError, TypeError, RecursionError, OverflowError):
             return

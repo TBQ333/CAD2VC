@@ -96,6 +96,7 @@ internal sealed partial class Assembly3d
                 !g.Evidence.Contains("offset_outline")&&!g.Evidence.Contains("isolated_return")&&
                 ((w.SourceKind is "medial_axis_double" or "hatch_solid" or "wide_polyline")&&g.Kind=="wall_partition"&&
                  g.Evidence.Contains("measured_common_support")&&g.Evidence.Contains("height_unconfirmed")||
+                 w.SourceKind=="backed_section"&&g.Kind=="wall_partition"&&g.Evidence.Contains("internal_guide")||
                  w.SourceKind=="symmetric_section"&&g.Kind=="wall_partition"&&g.Evidence.Contains("perpendicular_return")||
                  w.SourceKind=="single_line_room"&&g.Kind=="wall_loop"&&g.Evidence.Contains("explicit_room_label")))
                 clear.Add(w.Id);
