@@ -42,7 +42,7 @@ internal sealed partial class Assembly3d
 
     void ReleasePeriodicColumnOwners()
     {
-        if(partial||r.Source.HasFatalLoss)return;
+        if(partial||r.Source.HasFatalLoss||r.Source.PlotReviewOnly)return;
         const string verified="VERIFIED";
         var candidates=r.Groups.Select((g,i)=>(g,i)).Where(x=>Periodic(x.g)&&x.g.Status is ("VERIFIED" or Result.Preview)).ToArray();
         if(candidates.Length==0)return;

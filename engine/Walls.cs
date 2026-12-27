@@ -51,7 +51,7 @@ internal sealed partial class Spatial
 
     void Walls()
     {
-        bool Structural(Seg e)=>!muted.Contains(e.Id)&&!fenceSource.Contains(e.Id)&&!leafStrokes.Contains(e.Id)
+        bool Structural(Seg e)=>!plan.NonWallIds.Contains(e.Id)&&!muted.Contains(e.Id)&&!fenceSource.Contains(e.Id)&&!leafStrokes.Contains(e.Id)
             && (!markings.Contains(e.Id)||roomEdges.Contains(e.Id));
         var unsafeAreas=new Index<Box>(quarantined.Select(z=>z.Area.Grow(551)),b=>b);
         var strokes=plan.Edges.Where(e=>e.Length>=299.9999&&Structural(e)&&
@@ -196,6 +196,9 @@ internal sealed partial class Spatial
         }
         RecoverJambWalls(groups,Veto);
         TraceBuildingRuns(groups,forbidden,unsafeAreas);
+        if(plan.NonWallIds.Count!=0)
+            foreach(var members in groups.Values)
+                members.RemoveAll(w=>w.Sources.Any(plan.NonWallIds.Contains));
         ConsolidateWallSupports(groups);
         SeparateSetbacks(groups,unsafeAreas,forbidden);
         SeparateReturns(groups,unsafeAreas,forbidden);
@@ -254,6 +257,7 @@ internal sealed partial class Spatial
                          fragments.All(w=>w.Edge.Length>=500)?
                          new[]{"explicit_room_label"}:[])],face.Ring[0].Mid));
         }
+        if(blocked.Count==0)SymmetricReturns(pairs,rawRailVeto,Veto);
     }
 
 }

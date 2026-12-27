@@ -1,6 +1,12 @@
-# CAD2VC 016 · Visual Components @VC_VERSION@ · @EDITION@
+# CAD2VC 017 · Visual Components @VC_VERSION@ · @EDITION@
 
 适用 Windows x64 和已获许可的 Visual Components @VC_VERSION@。自带 .NET 8 运行时，VC 使用自带 Python 3。所有计算在本机完成。
+
+## 单位与墙体核对
+
+单位缺失或与成组尺寸标注冲突时，面板停止布置。核对已知尺寸后，在「本次确认单位」填入 mm、cm、m、in 或 ft，再次运行。单位仅对本次读取有效，提示不会自动改变比例。命令行对应参数为 `--units`。图纸只有非平面插块时，请先导出二维平面图。外部参照缺失时，请先绑定参照。
+
+三线墙的虚线中轴须有双侧连续墙皮和垂直转角支撑。此类宽墙只进入安全预览，请核对总厚、用途及转角。门洞须有独立门扇或标注证据，缺少墙段不能直接当门洞。
 
 ## 候选复核
 

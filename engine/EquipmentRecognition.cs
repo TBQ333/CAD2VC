@@ -24,7 +24,7 @@ internal static class EquipmentRecognition
         VerifiedMirrorEvidence? trustedMirrorEvidence=null)
     {
         var obstructions=new Index<SolidRegion>(r.Source.Obstructions,s=>s.Bounds);
-        bool clean=sourceClean && !r.Source.HasFatalLoss && !r.Issues.Any(i=>i.Severity=="RED" && i.GroupId==null);
+        bool clean=sourceClean && !r.Source.PlotReviewOnly && !r.Source.HasFatalLoss && !r.Issues.Any(i=>i.Severity=="RED" && i.GroupId==null);
         int index=0,mirrorAnalyses=0;
         long mirrorWork=80_000_000;
         foreach(var group in r.Source.DeviceOccurrences.GroupBy(o=>o.Definition))

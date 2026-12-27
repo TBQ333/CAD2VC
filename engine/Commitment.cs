@@ -4,7 +4,7 @@ internal sealed partial class Spatial
 {
     void Promote()
     {
-        if(plan.HasFatalLoss||r.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null)) return;
+        if(plan.HasFatalLoss||plan.PlotReviewOnly||r.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null)) return;
         var bad=ConflictingPhysicalWalls();
         if(plan.HasFatalLoss) return;
         foreach(var issue in r.Issues.Where(i=>i.Severity=="RED"&&i.GroupId!=null)) bad.Add(issue.GroupId!);

@@ -177,12 +177,15 @@ internal sealed partial class Plan
     public readonly List<Seg> PeeledStrokes=[];
     public readonly List<Section> PeeledSections=[];
     public readonly Dictionary<string,int> Loss=[];
-    public int Count, InsUnits;
+    public int Count, InsUnits, DeclaredUnits;
+    public string? SuggestedUnits, ConfirmedUnits;
+    public readonly HashSet<string> NonWallIds=[],OpeningLines=[];
     // Only irrecoverable source loss belongs in the legacy blocking ledger.
     // Noise counts are independent of whether they occurred inside an INSERT.
     public readonly Dictionary<string,int> InfoCounts=[];
     public int MissingGeometryCount { get; private set; }
     public bool HasFatalLoss => Loss.Count!=0;
+    public bool PlotReviewOnly=>InfoCounts.ContainsKey("PLOT_DPI_REVIEW");
     public void Info(string reason,int count=1)
     {
         if(count>0) InfoCounts[reason]=checked(InfoCounts.GetValueOrDefault(reason)+count);

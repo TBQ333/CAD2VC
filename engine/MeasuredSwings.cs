@@ -16,6 +16,53 @@ internal sealed partial class Spatial
     Index<Swing>? swingIndex;
     Index<Leaf>? leafSymbols;
     static bool Parallel(Seg s,V u)=>Math.Abs(s.U.Cross(u))<.0001;
+    // Some symbols pivot on the corner of the leaf rather than its
+    // centre. Require two full leaf sides, a heel, and both wall returns.
+    void CornerSwings(Index<Seg> lines)
+    {
+        if(plan.OpeningLines.Count==0)return;
+        int work=0;
+        foreach(var arc in plan.Arcs)
+        {
+            if(arc.Radius is <800 or >2000||!plan.OpeningLines.Contains(arc.Id))continue;
+            var local=lines.Query(Box.Of(arc.Center,arc.Center).Grow(arc.Radius+550)).Take(1025).ToArray();
+            if((work+=local.Length)>500000)return;
+            if(local.Length>1024)continue;
+            var symbols=local.Where(e=>plan.OpeningLines.Contains(e.Id)&&SameDiscipline(e.Id,arc.Id)).ToArray();
+            foreach(var (tip,open) in new[]{(arc.End1,arc.End2),(arc.End2,arc.End1)})
+            {
+                V c=arc.Center,u=(tip-c).Unit,v=(open-c).Unit;
+                if(Math.Abs(u.Dot(v))>.00001)continue;
+                Seg? Match(V a,V b)
+                {
+                    var hit=symbols.Where(e=>e.A.Distance(a)<.05&&e.B.Distance(b)<.05||
+                        e.B.Distance(a)<.05&&e.A.Distance(b)<.05).Take(2).ToArray();
+                    return hit.Length==1?hit[0]:null;
+                }
+                var heels=symbols.Where(e=>Parallel(e,u)&&e.Length is >=15 and <=80&&
+                    Math.Min(e.A.Distance(c),e.B.Distance(c))<.05&&(e.Mid-c).Dot(u)>0).ToArray();
+                if(heels.Length!=1||Match(c,open) is not {} side||
+                    Match(c+u*heels[0].Length,open+u*heels[0].Length) is not {} inner)continue;
+                var starts=symbols.Where(e=>Parallel(e,v)&&e.Length is >=80 and <=550&&
+                    Math.Min(e.A.Distance(c),e.B.Distance(c))<.05&&(e.Mid-c).Dot(v)<0).ToArray();
+                if(starts.Length!=1||Match(tip,tip-v*starts[0].Length) is not {} end)continue;
+                var start=starts[0];
+                bool Backed(Seg jamb,V dir)=>new[]{jamb.A,jamb.B}.All(p=>local.Any(e=>
+                    !plan.NonWallIds.Contains(e.Id)&&Parallel(e,dir)&&e.Length>=80&&
+                    (e.A.Distance(p)<.05||e.B.Distance(p)<.05)&&(e.Mid-p).Dot(dir)>0));
+                if(!Backed(start,u*(-1))||!Backed(end,u))continue;
+                Seg span=new(start.Mid,end.Mid,arc.Id,start.Length);
+                string[] ids=[side.Id,inner.Id,heels[0].Id];
+                if(words.Query(span.Box.Grow(span.Width)).Any(l=>l.Transport||l.Mark||l.Opening!=null)||
+                    Physical.Blocked(span.A,u,0,span.Length,span.Width*.5,ids.ToHashSet()))continue;
+                measuredSwings.Add(new(span,start,end,[new(arc,c,tip,u,v,ids)]));
+                leafStrokes.UnionWith(ids);
+                plan.Info("CORNER_SWING");
+                break;
+            }
+        }
+    }
+
     void MeasureSwingSymbols()
     {
         if(plan.Arcs.Count==0)return;
@@ -153,6 +200,7 @@ internal sealed partial class Spatial
             foreach(var l in leaves)used.Add(l.Arc.Id);
             leafStrokes.UnionWith(owned);
         }
+        CornerSwings(lines);
         if(measuredSwings.Count==0)return;
         plan.Info("MEASURED_SWING_CLEAR",measuredSwings.Count);
         swingIndex=new(measuredSwings,s=>s.Span.Box.Grow(s.Span.Width*.5));
@@ -231,7 +279,7 @@ internal sealed partial class Spatial
             {
                 var adjacent=strokes.Query(Box.Of(p,p).Grow(.05)).Take(513).ToArray();
                 if(adjacent.Length>512)return null;
-                return adjacent.Where(e=>Parallel(e,u)&&
+                return adjacent.Where(e=>!plan.NonWallIds.Contains(e.Id)&&Parallel(e,u)&&
                     (e.A.Distance(p)<.05&&e.D.Dot(u)>0||e.B.Distance(p)<.05&&e.D.Dot(u)<0))
                     .OrderByDescending(e=>e.Length).ThenBy(e=>e.Id,StringComparer.Ordinal).Select(e=>(Seg?)e).FirstOrDefault();
             }

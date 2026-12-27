@@ -18,7 +18,7 @@ internal static class Program
             Dictionary<string,string> options=[];
             for(int i=1;i<args.Length;i+=2)
             {
-                if(args[i] is not ("--input" or "--output" or "--svg-dir" or "--source-label" or "--topview-db" or "--profile-mm" or "--review" or "--ai")) throw new ArgumentException();
+                if(args[i] is not ("--input" or "--output" or "--svg-dir" or "--source-label" or "--topview-db" or "--profile-mm" or "--review" or "--ai" or "--units")) throw new ArgumentException();
                 options.Add(args[i],args[i+1]);
             }
             string input=Path.GetFullPath(options["--input"]);
@@ -42,7 +42,7 @@ internal static class Program
             if(mode is not ("batch" or "off"))throw new ArgumentException();
             var ai=options.GetValueOrDefault("--ai",mode=="batch"?"on":"off");
             if(ai is not ("on" or "off"))throw new ArgumentException();
-            var (plan,sha)=Decode.FilePlan(input,topview!=null||mode=="batch");
+            var (plan,sha)=Decode.FilePlan(input,topview!=null||mode=="batch",options.GetValueOrDefault("--units"));
             long decodeMs=timer.ElapsedMilliseconds;
             plan.Dimensions=profile;
             plan.Review=mode=="batch";
@@ -82,7 +82,7 @@ internal static class Program
         catch(Exception ex)
         {
             // External files and reader errors can include raw drawing paths.
-            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] [--topview-db file] [--review batch] [--ai on|off] [--profile-mm wall,column,fence,door,proxy,singleWidth] | selftest");
+            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] [--topview-db file] [--review batch] [--ai on|off] [--units mm|cm|m|in|ft] [--profile-mm wall,column,fence,door,proxy,singleWidth] | selftest");
             return 2;
         }
     }
@@ -121,6 +121,7 @@ internal static class Program
             schemaVersion="blueprint.v1", recognitionMode="spatial_offline", engineVersion="0.3.1",units="mm",
             dimensionsMm=p.Dimensions.Json(),
             source=new { fileName=alias,sha256=sha,entityCount=p.Count,elapsedMs=ms,insUnits=p.InsUnits,
+                declaredUnits=p.DeclaredUnits,suggestedUnits=p.SuggestedUnits,confirmedUnits=p.ConfirmedUnits,
                 boundsMm=new[]{b.Min.X,b.Min.Y,b.Max.X,b.Max.Y},coverage=!p.HasFatalLoss?"COMPLETE":"PARTIAL",
                 lossCounts=p.Loss,fatalLossCounts=p.Loss,infoCounts=p.InfoCounts,modelSpaceOnly=true, deviceIslands=p.Devices.Count },
             placement3D="BLUEPRINT_PARAMETER_ENVELOPES",requiresReview=true,assembly3d=assembly,

@@ -31,33 +31,66 @@ internal sealed partial class Decode(bool captureEquipment=false)
         }
     }
 
-    public static (Plan data,string sha) FilePlan(string path,bool captureEquipment=false)
+    public static (Plan data,string sha) FilePlan(string path,bool captureEquipment=false,string? units=null)
     {
         using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
         string sha=Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
         file.Position=0;
-        int warnings=0, errors=0;
-        NotificationEventHandler notify=(_,args)=>{if(args.NotificationType==NotificationType.Error) errors++; else if(args.NotificationType!=NotificationType.None) warnings++;};
+        int warnings=0, errors=0, plot=0;
+        NotificationEventHandler notify=(_,args)=>
+        {
+            if(args.NotificationType==NotificationType.Error)
+            {
+                if(PlotSettingOnly(args.Message,args.Exception))plot++;
+                else errors++;
+            }
+            else if(args.NotificationType!=NotificationType.None)warnings++;
+        };
         CadDocument doc=Path.GetExtension(path).ToLowerInvariant() switch
         {
             ".dwg"=>DwgReader.Read(file,notify),
             ".dxf"=>DxfReader.Read(file,notify),
             _=>throw new InvalidDataException()
         };
-        var d=new Decode(captureEquipment).Extract(doc);
+        var d=new Decode(captureEquipment).Extract(doc,units);
+        if(plot>0&&errors==0&&d.Edges.Count>0&&!d.HasFatalLoss)d.Info("PLOT_DPI_REVIEW",plot);
+        else errors+=plot;
         if(errors>0) d.Miss("READER_ERROR",errors);
         if(warnings>0) d.Miss("READER_NOTIFICATION",warnings);
         return (d,sha);
     }
 
-    public Plan Extract(CadDocument document)
+    public Plan Extract(CadDocument document,string? units=null)
     {
-        data.InsUnits=(int)document.Header.InsUnits;
+        data.DeclaredUnits=(int)document.Header.InsUnits;
+        data.InsUnits=data.DeclaredUnits;
+        data.ConfirmedUnits=units;
+        if(units!=null)
+        {
+            data.InsUnits=scales.FirstOrDefault(s=>s.Name==units).Code;
+            if(data.InsUnits==0)throw new ArgumentException(nameof(units));
+        }
+        var hint=DimensionHint(document);
+        data.SuggestedUnits=hint;
         double mm=data.InsUnits switch
         {
             1=>25.4, 2=>304.8, 4=>1, 5=>10, 6=>1000, 7=>1_000_000, 10=>914.4, 13=>.001, 14=>100, _=>0
         };
-        if(mm==0) { data.Miss("UNKNOWN_UNITS"); data.Count=document.Entities.Count(); return data; }
+        if(mm==0||units==null&&hint!=null&&scales.First(s=>s.Name==hint).Code!=data.InsUnits)
+        {
+            data.SuggestedUnits??=SweepHint(document);
+            data.Miss(mm==0?"UNKNOWN_UNITS":"UNIT_CONFLICT");
+            data.Count=document.Entities.Count();
+            return data;
+        }
+        if(document.Entities.Any()&&document.Entities.All(e=>e is Insert i&&!Unresolved(i)&&
+            (!Flat(i.Normal)||Math.Abs(i.InsertPoint.Z)>Eps||Math.Abs(i.Block!.BlockEntity.BasePoint.Z)>Eps)))
+        {
+            data.Count=document.Entities.Count();
+            data.Miss("NONPLANAR_INSERTS_ONLY",data.Count);
+            return data;
+        }
+        separateOverlays=document.Layers.Any(l=>OverlayPlan.IsMatch(l.Name));
         VisitDrawing(document.Entities,new(default,new(mm,0),new(0,mm)));
         return data;
     }
@@ -86,7 +119,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
     static bool Flat(XYZ n) => Math.Abs(n.X)<Eps && Math.Abs(n.Y)<Eps && Math.Abs(Math.Abs(n.Z)-1)<Eps;
     static Frame Ocs(Frame w,XYZ n) => n.Z<0 ? new(w.Origin,w.X*(-1),w.Y) : w;
 
-    void Visit(IEnumerable<Entity> entities, Frame w, string path, int depth,ulong blockHandle=0,string? blockName=null,bool blockPattern=false,bool? layerZeroPattern=null)
+    void Visit(IEnumerable<Entity> entities, Frame w, string path, int depth,ulong blockHandle=0,string? blockName=null,bool blockPattern=false,bool? layerZeroPattern=null,bool nonWall=false)
     {
         if(depth>24) { data.Miss("DEPTH_LIMIT"); return; }
         int ordinal=0, begin=data.Edges.Count, start=data.Sections.Count;
@@ -118,7 +151,7 @@ internal sealed partial class Decode(bool captureEquipment=false)
                     var child=Ocs(w,i.Normal).Child(i);
                     if(depth>=24||!Replay(i.Block.Handle,child,id,depth+1))
                         Visit(i.Block.Entities,child,id,depth+1,i.Block.Handle,i.Block.Name,
-                            Pattern(i,blockPattern,layerZeroPattern),LayerPattern(i,layerZeroPattern));
+                            Pattern(i,blockPattern,layerZeroPattern),LayerPattern(i,layerZeroPattern),ExcludeWall(i,nonWall));
                     active.Remove(i.Block.Handle);
                     if(depth==0&&budget<0)
                         HoldInsert(i,w,1,id,truncated:true);
@@ -195,6 +228,17 @@ internal sealed partial class Decode(bool captureEquipment=false)
             if(entity is not Insert)
             {
                 ulong layer=entity.Layer?.Handle??0;
+                if(separateOverlays&&OpeningLayer.IsMatch(entity.Layer?.Name??""))
+                {
+                    for(int k=firstEdge;k<data.Edges.Count;k++)
+                    {
+                        data.OpeningLines.Add(data.Edges[k].Id);
+                        data.StrokeLayers[data.Edges[k].Id]=layer;
+                    }
+                    for(int k=firstArc;k<data.Arcs.Count;k++)data.OpeningLines.Add(data.Arcs[k].Id);
+                }
+                if(data.Edges.Count>firstEdge&&ExcludeWall(entity,nonWall))
+                    for(int k=firstEdge;k<data.Edges.Count;k++)data.NonWallIds.Add(data.Edges[k].Id);
                 for(int k=firstEdge;k<data.Edges.Count;k++)
                     if(data.Edges[k].Length>=60)data.StrokeLayers[data.Edges[k].Id]=layer;
                 for(int k=firstArc;k<data.Arcs.Count;k++)

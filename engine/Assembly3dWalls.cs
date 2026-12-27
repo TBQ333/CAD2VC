@@ -94,7 +94,7 @@ internal sealed partial class Assembly3d
             foreach(int j in idx.Query(bounds[i]).Where(j=>j<i).OrderBy(j=>j))
             {
                 if(w.Status=="VERIFIED"&&wall[j].Status!="VERIFIED"||
-                    !Assembly3dGeometry.Junction(w.Edge,wall[j].Edge)) continue;
+                    !Assembly3dGeometry.Junction(w.Edge,wall[j].Edge)&&!SteppedCap(w,wall[j])) continue;
                 foreach(var prior in volumes[j]) parts=Cut(parts,prior);
             }
             if(partial) return;
@@ -123,6 +123,17 @@ internal sealed partial class Assembly3d
             foreach(var p in parts)
                 if(!TryAdd(Shape(p.OwnerId,p.Role,p.Status,p.ZMin,p.ZMax,p.Polygon!))) return;
         }
+    }
+
+    // An L cap on a stepped facade can reach the next parallel return.
+    // Trim only cap overlap, never overlapping centre spans or other families.
+    static bool SteppedCap(Result.Wall a,Result.Wall b)
+    {
+        if(a.SourceKind!="symmetric_section"||b.SourceKind!=a.SourceKind)return false;
+        var s=a.Edge;var t=b.Edge;
+        if(Math.Abs(s.U.Cross(t.U))>.00001||Math.Abs(s.Width-t.Width)>1)return false;
+        double x=(t.A-s.A).Dot(s.U),y=(t.B-s.A).Dot(s.U);
+        return Math.Max(x,y)<=0||Math.Min(x,y)>=s.Length;
     }
 
     static bool End(Seg e,double t)=>t<=Assembly3dGeometry.Tol||t>=e.Length-Assembly3dGeometry.Tol;

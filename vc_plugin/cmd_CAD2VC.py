@@ -235,6 +235,8 @@ class Panel:
         for key, label, value in (
                 ("drawing", "原始 DWG/DXF 本机路径", ""),
                 ("status", "CAD2VC 状态", "就绪，请填原始图纸路径"),
+                ("unit_hint", "图纸单位核对", "默认按原图"),
+                ("units", "本次确认单位 mm/cm/m/in/ft", ""),
                 ("engine_mode", "识别模式（双/几何）", "双"),
                 ("semantic", "AI 复核建议", "待分析"),
                 ("structure", "结构已摆", ""),
@@ -827,6 +829,13 @@ class Panel:
                          ("CLICK_PREVIEW" if preview else ("CLICK_AUTO" if auto else "CLICK_ANALYSE")))
         self.session.dimensions = self._profile()
         options = {"with_dividers": True} if with_dividers else {}
+        if "units" in self._fields:
+            units = self.value("units").lower()
+            if units:
+                if units not in ("mm", "cm", "m", "in", "ft"):
+                    raise self._err("INVALID_UNITS")
+                options["units"] = units
+                self._fields["units"].Value = ""
         mode = self.value("engine_mode")
         if mode not in ("双", "几何"):
             raise self._err("ENGINE_MODE")
@@ -1001,6 +1010,22 @@ class Panel:
             self._log.progress(s, self._host)
             if self._log.failed:
                 status += " · 本地日志不可写"
+        if "unit_hint" in self._fields:
+            src = getattr(s.blueprint, "_source", {})
+            loss = src.get("fatalLossCounts", {})
+            if "UNIT_CONFLICT" in loss or "UNKNOWN_UNITS" in loss:
+                status = "单位缺失或冲突，请核实后填入单位再运行"
+                hint = "候选 " + (src.get("suggestedUnits") or "未知")
+            elif "NONPLANAR_INSERTS_ONLY" in loss:
+                hint = "仅含非平面插块，请导出二维平面图"
+            elif src.get("infoCounts", {}).get("PLOT_DPI_REVIEW"):
+                hint = "打印布局参数异常，请核对模型空间预览"
+            elif "UNRESOLVED_XREF" in loss:
+                hint = "外部参照缺失，请绑定后重试"
+            else:
+                hint = ("本次确认 " + src["confirmedUnits"] if src.get("confirmedUnits")
+                        else "按原图 INSUNITS " + str(src.get("insUnits", "")))
+            self._set("unit_hint", hint)
         self._set("status", status)
         if self._log and self._fields["status"].Value == status:
             self._record("PANEL_READBACK", once=True)

@@ -34,7 +34,7 @@ internal sealed partial class Assembly3d
     // Assessed geometry (including overhead members and voids) always wins.
     void ReviewEquipment(TopviewCatalog catalog)
     {
-        if(!r.Source.Review||partial||r.Source.HasFatalLoss||
+        if(!r.Source.Review||partial||r.Source.HasFatalLoss||r.Source.PlotReviewOnly||
             r.Issues.Any(i=>i.Severity=="RED"&&i.GroupId==null))return;
         var exact=r.Equipment.Select(e=>e.SourceId).ToHashSet(StringComparer.Ordinal);
         var used=new HashSet<string>(StringComparer.Ordinal);

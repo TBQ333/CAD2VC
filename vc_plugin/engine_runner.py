@@ -125,7 +125,9 @@ def _copy_source(src, dst, stop, deadline):
 
 class EngineJob:
     def __init__(self, input_path, workspace, package_dir, topview_db=None, *,
-                 engine=None, dotnet=None, timeout=None, dimensions=None, review=False, ai=True):
+                 engine=None, dotnet=None, timeout=None, dimensions=None, review=False, ai=True, units=None):
+        require(units in (None, "mm", "cm", "m", "in", "ft"), "INVALID_UNITS")
+        self._units = units
         self._source = input_path
         self._workspace = workspace
         self._package = package_dir
@@ -186,6 +188,8 @@ class EngineJob:
                 cli.extend(("--profile-mm", ",".join(map(str, self._dimensions.values()))))
             if self._review:
                 cli.extend(("--review", "batch", "--ai", "on" if self._ai else "off"))
+            if self._units:
+                cli.extend(("--units", self._units))
             db = discover_topview(self._package, self._database)
             if db is not None:
                 cli.extend(("--topview-db", str(db)))

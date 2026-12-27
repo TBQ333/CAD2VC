@@ -212,7 +212,7 @@ class Blueprint:
         self._fatal = src.get("fatalLossCounts",src["lossCounts"])
         info = src.get("infoCounts",{})
         require(self._fatal == src["lossCounts"] and not set(info).intersection(self._fatal) and
-                not set(info).intersection({"UNKNOWN_UNITS","UNRESOLVED_XREF","BLOCK_CYCLE","DEPTH_LIMIT",
+                not set(info).intersection({"UNKNOWN_UNITS","UNIT_CONFLICT","NONPLANAR_INSERTS_ONLY","UNRESOLVED_XREF","BLOCK_CYCLE","DEPTH_LIMIT",
                                             "READER_ERROR","GLOBAL_EXPANSION_LIMIT","GLOBAL_TRUNCATION"}),
                 "SOURCE_LEDGER_CONTRADICTION")
         require(src.get("modelSpaceOnly") is True, "SOURCE_SCOPE")
@@ -1005,6 +1005,12 @@ class Blueprint:
             length = math.dist(_xy(row.get("startMm")), _xy(row.get("endMm")))
             if kind == "walls":
                 source = row.get("sourceKind")
+                if source == "symmetric_section":
+                    return (self._has_profile and g["kind"] == "wall_partition" and g["memberCount"] == 1
+                            and row["status"] == "ASSUMED_PREVIEW" and sourced(row, 3) and len(row["sourceIds"]) <= 192
+                            and tags == {source, "perpendicular_return", "height_unconfirmed"}
+                            and in_range(row.get("thicknessMm"), 550, 1100.01) and length >= 1.5*row["thicknessMm"]
+                            and row.get("elevationMm") == 0)
                 if source == "single_line_room":
                     return (self._has_profile and g["kind"] == "wall_loop" and g["memberCount"] >= 3
                             and tags == {"bounded_face", source, "assumed_width_and_height", "explicit_room_label"}
