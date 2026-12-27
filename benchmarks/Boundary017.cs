@@ -38,6 +38,15 @@ internal sealed partial class Spatial
         doc.Entities.Add(new Line(new XYZ(0,200,0),new XYZ(6000,200,0)){Layer=layer});
         var booth=new Decode().Extract(doc,"mm");
         Check(booth.Edges.Count==2&&new Spatial(booth).Run().Walls.Count==0,"overlay retained for clearance");
+        foreach(var name in new[]{"A-CASE-2","A-FOOTPRINT","CABINETS","AREAS","CASEWORK"})
+        {
+            var overlay=new Layer(name);
+            doc.Layers.Add(overlay);
+            doc.Entities.Add(new Line(new XYZ(0,350,0),new XYZ(6000,350,0)){Layer=overlay});
+        }
+        var furnishing=new Decode().Extract(doc,"mm");
+        Check(furnishing.NonWallIds.Count==6&&new Spatial(furnishing).Run().Walls.Count==0,
+            "cabinet, area and projection overlays are not wall faces");
         const string mapper="An error occurred while assigning a property using mapper";
         var dpi=new ArgumentOutOfRangeException("value","The valid shade plot DPI values range from 100 to 2400.");
         Check(Decode.PlotSettingOnly(mapper,dpi)&&!Decode.PlotSettingOnly("entity",dpi)&&

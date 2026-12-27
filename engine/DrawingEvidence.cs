@@ -73,7 +73,7 @@ internal sealed partial class Decode
     }
 
     static readonly Regex NonWall=new(
-        @"(?:^|[^A-Z])(?:BOOTHS?|EXHIBITORS?|AISLES?|KEEP[^A-Z]*CLEAR|NO[^A-Z]*BUILD|SYMBOLS?|COLUMNS?|DIMENSIONS?|DIMS?|NOTES?|HEADER|FOOTER|STEM-WALL|OPENINGS?|AXES|EQUIPMENT|WINDOWS?)(?:LAYER)?(?:$|[^A-Z])|展位|通道线|禁放",
+        @"(?:^|[^A-Z])(?:BOOTHS?|EXHIBITORS?|AISLES?|KEEP[^A-Z]*CLEAR|NO[^A-Z]*BUILD|SYMBOLS?|COLUMNS?|DIMENSIONS?|DIMS?|NOTES?|HEADER|FOOTER|STEM-WALL|OPENINGS?|AXES|EQUIPMENT|WINDOWS?|CASEWORK|CABINETS?|A-CASE|FOOTPRINTS?|AREAS?)(?:LAYER)?(?:$|[^A-Z])|展位|通道线|禁放",
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     static readonly Regex OpeningLayer=new(@"(?:^|[^A-Z])(?:OPENINGS?|DOORS?)(?:$|[^A-Z])|门洞",
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
