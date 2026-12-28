@@ -8,7 +8,18 @@ internal static partial class ContextNet
     internal static readonly string[] Roles=["wall","fence","background","conveyor","rack","workstation","robot","machine"];
     internal readonly record struct Result(int Label,double Score,double Gate);
 
+    // Retain the compact expert for clean sparse windows. The augmented
+    // model supplies new evidence on weak, fragmented or crowded inputs.
     internal static Result Classify(Seg axis,IEnumerable<Seg> strokes,bool dashed)
+    {
+        var ink=strokes as Seg[]??strokes.ToArray();
+        var baseVote=Compact(axis,ink,dashed);
+        if(baseVote.Score>=.90||baseVote.Label==1&&baseVote.Score>=.5)return baseVote;
+        var alternative=AdaptiveNet.Classify(axis,ink,dashed);
+        return alternative.Score>baseVote.Score?alternative:baseVote;
+    }
+
+    static Result Compact(Seg axis,IEnumerable<Seg> strokes,bool dashed)
     {
         double length=axis.Length,width=axis.Width;
         if(!(length>0&&width>0&&double.IsFinite(length+width)))return default;

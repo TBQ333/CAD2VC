@@ -41,12 +41,12 @@ internal static class Program
             var mode=options.GetValueOrDefault("--review","off");
             if(mode is not ("batch" or "off"))throw new ArgumentException();
             var ai=options.GetValueOrDefault("--ai",mode=="batch"?"on":"off");
-            if(ai is not ("on" or "off"))throw new ArgumentException();
+            if(ai is not ("on" or "off" or "audit"))throw new ArgumentException();
             var (plan,sha)=Decode.FilePlan(input,topview!=null||mode=="batch",options.GetValueOrDefault("--units"));
             long decodeMs=timer.ElapsedMilliseconds;
             plan.Dimensions=profile;
             plan.Review=mode=="batch";
-            plan.InferStrokes=ai=="on";
+            plan.InferStrokes=ai!="off";
             var result=new Spatial(plan).Run();
             long spatialMs=timer.ElapsedMilliseconds;
             var catalog=EquipmentRecognition.Run(result,topview,!plan.HasFatalLoss&&
@@ -75,14 +75,14 @@ internal static class Program
             Console.WriteLine($"timingMs decode={decodeMs} spatial={spatialMs-decodeMs} catalog={matchMs-spatialMs} assembly={assemblyMs-matchMs} slices={timer.ElapsedMilliseconds-assemblyMs}");
             object obj=Contract(result,sha,label,timer.Elapsed.TotalMilliseconds,slices,assembly);
             Atomic(output,JsonSerializer.SerializeToUtf8Bytes(obj));
-            SemanticNet.Run(result,sha,output,svg,ai=="on");
+            SemanticNet.Run(result,sha,output,svg,ai!="off",ai=="audit");
             Console.WriteLine($"spatial_offline walls={result.Walls.Count} columns={result.Columns.Count} fences={result.Fences.Count} openings={result.Openings.Count} elapsedMs={timer.ElapsedMilliseconds} peakWorkingSet={Process.GetCurrentProcess().PeakWorkingSet64}");
             return 0;
         }
         catch(Exception ex)
         {
             // External files and reader errors can include raw drawing paths.
-            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] [--topview-db file] [--review batch] [--ai on|off] [--units mm|cm|m|in|ft] [--profile-mm wall,column,fence,door,proxy,singleWidth] | selftest");
+            Console.Error.WriteLine($"CAD2VC failed ({ex.GetType().Name}). recognize --input drawing --output blueprint.v1.json [--svg-dir slices] [--source-label ALIAS] [--topview-db file] [--review batch] [--ai on|off|audit] [--units mm|cm|m|in|ft] [--profile-mm wall,column,fence,door,proxy,singleWidth] | selftest");
             return 2;
         }
     }

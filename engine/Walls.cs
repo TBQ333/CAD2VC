@@ -261,6 +261,7 @@ internal sealed partial class Spatial
         {
             SymmetricReturns(pairs,rawRailVeto,Veto);
             OfferBackedSections(pairs,Veto);
+            OfferSingles(s=>Structural(s)&&!uncertain.Contains(s.Id)&&!unsafeAreas.Query(s.Box).Any()&&!NearFrame(s),Veto);
         }
     }
 

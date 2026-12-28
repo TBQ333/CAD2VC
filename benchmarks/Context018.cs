@@ -4,6 +4,7 @@ internal static class ContextChecks
 {
     public static void Main()
     {
+        AdaptiveChecks.Run();
         var random=new Random(31819);
         int[,] confusion=new int[3,8];
         for(int i=0;i<1500;i++)

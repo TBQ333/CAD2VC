@@ -12,6 +12,7 @@ internal sealed partial class Result
 
     // Exact occurrence references only. Shared support is not proof that
     // an entire loop was reconstructed. These links never authorize geometry.
+    internal IEnumerable<string> SourceKeys(string group)=>inputs.TryGetValue(group,out var row)?row.ids:[];
     internal bool Highlight(string? group,string id)=>group!=null&&inputs.TryGetValue(group,out var a)&&a.ids.Contains(id);
 
     internal IEnumerable<object> CandidateReview()

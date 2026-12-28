@@ -57,7 +57,7 @@ internal static partial class SemanticNet
     }
 
     internal sealed record Vote(Seg Axis,int Label,double Score,int Supports,int Bars,
-        ContextNet.Result Context=default,bool Adjusted=false);
+        ContextNet.Result Context=default,bool Adjusted=false,int Prior=0,double Initial=0,bool Dense=false);
     sealed record Finding(Vote Vote,string Reason,string? Group);
     static double[] Features(Plan p,Seg span,Seg a,Seg b,Seg[] local,Index<Section> sections)
     {
@@ -133,24 +133,19 @@ internal static partial class SemanticNet
                 int supports=(int)(x[4]*2+x[8]),bars=(int)Math.Round(Math.Exp(x[6])-1);
                 // A larger context can expose a distant back of a cabinet.
                 // Skip crowded windows instead of sampling a biased prefix.
-                ContextNet.Result context=default;
-                if(local.Length<=64)
-                {
-                    var window=index.Query(span.Box.Grow(1250)).Take(65).Select(k=>edges[k]).ToArray();
-                    if(window.Length<=64)context=ContextNet.Classify(span,window,x[3]>0);
-                }
-                // Supplement uncertain pairs only. Bearing, width, cut and
-                // clearance checks still apply before a vote can produce a wall.
-                bool adjusted=context.Score>=.98&&context.Label==label&&supports>=2&&bars<=2&&
-                    (label==0&&score is >=.90 and <.96||label==1&&score is >=.84 and <.90);
-                if(adjusted)score=.25*score+.75*context.Score;
-                votes.Add(new(span,label,score,supports,bars,context,adjusted));
+                var window=index.Query(span.Box.Grow(1250)).Take(65).Select(k=>edges[k]).ToArray();
+                bool dense=window.Length>64;
+                var context=dense?Multi(span,local,x[3]>0):ContextNet.Classify(span,window,x[3]>0);
+                votes.Add(Decide(span,label,score,supports,bars,context,dense));
             }
         }
         return votes;
     }
 
-    internal sealed record Survey(List<Vote> Votes,bool Limited,long Ms);
+    internal sealed record Survey(List<Vote> Votes,bool Limited,long Ms)
+    {
+        public List<Probe> Independent {get;init;}=[];
+    }
 
     internal static Survey? SurveyPlan(Plan plan)
     {
@@ -158,7 +153,8 @@ internal static partial class SemanticNet
         try
         {
             var votes=Infer(plan,out bool limited);
-            return new(votes,limited,clock.ElapsedMilliseconds);
+            var probes=Propose(plan,new Index<Seg>(plan.Edges,e=>e.Box));
+            return new(votes,limited,clock.ElapsedMilliseconds){Independent=probes};
         }
         catch(Exception e)
         {
@@ -167,7 +163,7 @@ internal static partial class SemanticNet
         }
     }
 
-    internal static void Run(Result r,string sha,string output,string? svg,bool enabled)
+    internal static void Run(Result r,string sha,string output,string? svg,bool enabled,bool audit=false)
     {
         var timer=Stopwatch.StartNew();
         string file=Path.ChangeExtension(output,"semantic.json");
@@ -199,6 +195,12 @@ internal static partial class SemanticNet
                 else if(v.Label<2&&v.Supports>=1&&v.Bars<=3&&s.Length>=1800)
                     found.Add(new(v,"candidate",null));
             }
+            var independent=survey.Independent.Where(t=>t.Prediction.Label<2&&t.Prediction.Score>=.94)
+                .Where(t=>!ix.Query(t.Axis.Box.Grow(300)).Take(128).Select(k=>lines[k].Edge)
+                    .Any(e=>Math.Abs(e.U.Cross(t.Axis.U))<.01&&e.Dist(t.Axis.Mid)<Math.Max(150,e.Width)));
+            if(!r.Source.HasFatalLoss&&lines.Length>0)
+                foreach(var t in independent.OrderByDescending(t=>t.Prediction.Score).Take(128))
+                    found.Add(new(new(t.Axis,t.Prediction.Label,t.Prediction.Score,0,0,t.Prediction),"candidate",null));
             List<Finding> selected=[];
             foreach(var f in found.OrderBy(f=>f.Reason=="outline"?0:f.Reason=="conflict"?1:2)
                 .ThenByDescending(f=>f.Vote.Axis.Length*f.Vote.Score))
@@ -219,7 +221,10 @@ internal static partial class SemanticNet
                 }
             }
             var axes=r.Source.Axes;
-            var report=new{model="ContextNet-1",sha,limited,
+            var reviews=EvaluateGroups(r);
+            var report=new{model="ContextNet-2",sha,limited,reviews,
+                probes=survey.Independent.Count,dense=votes.Count(v=>v.Dense),
+                changed=votes.Count(v=>v.Label!=v.Prior),
                 evaluated=votes.Count(t=>t.Context.Score>0),adjusted=votes.Count(t=>t.Adjusted),
                 distribution=Enumerable.Range(0,8).Select(i=>votes.Count(t=>t.Context.Score>0&&t.Context.Label==i)),
                 devices=r.ReviewFamilies.Select(f=>{
@@ -234,6 +239,7 @@ internal static partial class SemanticNet
                 items=selected.Select(f=>new{reason=f.Reason,group=f.Group,label=f.Vote.Label,
                     context=f.Vote.Context.Label,confidence=Math.Round(f.Vote.Context.Score,4),
                     score=Math.Round(f.Vote.Score,4),a=axes.World(f.Vote.Axis.A).XY,b=axes.World(f.Vote.Axis.B).XY})};
+            if(audit)WriteAudit(r,output,sha,survey,reviews);
             Program.Atomic(file,JsonSerializer.SerializeToUtf8Bytes(report));
             Console.WriteLine($"semantic=ok votes={votes.Count} review={selected.Count} ms={timer.ElapsedMilliseconds+inferenceMs}");
         }

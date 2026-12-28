@@ -681,7 +681,7 @@ class Panel:
                       else ("AI 不可用，已回退几何" if bp else "待分析"))
             return
         rows = info["items"]
-        mode = ("双路径 {} 对".format(info["evaluated"]) if info.get("model")=="ContextNet-1" else "双引擎")
+        mode = ("双路径 {} 对".format(info["evaluated"]) if info.get("model") in ("ContextNet-1","ContextNet-2") else "双引擎")
         if info["limited"]:
             mode += "(局部限量)"
         if not rows:
@@ -691,7 +691,7 @@ class Panel:
         row = rows[self._ai_pos]
         label = ("墙线", "隔栏", "框线或标线")[row["label"]]
         reason = {"conflict":"分歧", "outline":"外线", "candidate":"新增线索"}[row["reason"]]
-        if info.get("model")=="ContextNet-1" and row["confidence"]>=.92:
+        if info.get("model") in ("ContextNet-1","ContextNet-2") and row["confidence"]>=.92:
             # A stroke window lacks a whole device footprint. Detailed
             # equipment labels are shown only after family-level checks.
             context = ("墙","隔栏","干扰")[row["context"]] if row["context"]<3 else "设备局部轮廓"
@@ -741,6 +741,11 @@ class Panel:
                 hints = local_review_hints(home,self._safe,token,rows,decisions)
             except (OSError,ValueError,TypeError,RecursionError):
                 self._notice("本地反馈不可用，仍保留人工判断")
+        for h in (getattr(bp,"semantic",None) or {}).get("reviews",[]):
+            kind=("墙","围栏","干扰","输送机","料架","工作台","机器人","机床")[h["label"]]
+            basis={"nearby":"邻域","source":"源线","profile":"设备轮廓","empty":"无有效窗口"}[h["basis"]]
+            advice="{} {} {:.0%}".format(basis,kind,h["score"]) if h["score"]>=.75 else basis+" 证据不足"
+            hints[h["group"]]=(hints.get(h["group"],"")+" AI "+advice).strip()
         # User annotations never change the engine status or authorize placement.
         target=home/("review-"+token+".csv")
         with tempfile.NamedTemporaryFile("w",dir=home,encoding="utf-8-sig",newline="",delete=False) as f:

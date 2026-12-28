@@ -1055,6 +1055,12 @@ class Blueprint:
             length = math.dist(_xy(row.get("startMm")), _xy(row.get("endMm")))
             if kind == "walls":
                 source = row.get("sourceKind")
+                if source == "single_supported":
+                    return (self._has_profile and g["kind"] == "wall_partition" and g["memberCount"] == 1
+                            and row["status"] == "ASSUMED_PREVIEW" and sourced(row) and len(row["sourceIds"]) == 1
+                            and tags == {source, "assumed_width_and_height"}
+                            and in_range(row.get("thicknessMm"), 80, 550) and length >= 4*row["thicknessMm"]
+                            and row.get("elevationMm") == 0)
                 if source == "backed_section":
                     return (self._has_profile and g["kind"] == "wall_partition" and g["memberCount"] == 1
                             and row["status"] == "ASSUMED_PREVIEW" and sourced(row, 3) and len(row["sourceIds"]) == 3
@@ -1182,17 +1188,25 @@ class Blueprint:
             return
         try:
             path = safe_path(self.path.with_suffix(".semantic.json"))
-            data = json.loads(_bounded_read(path, 65536), object_pairs_hook=_pairs, parse_constant=_nonfinite)
-            require(data["model"] in ("StrokeNet-1","ContextNet-1") and data["sha"] == self._source["sha256"]
+            data = json.loads(_bounded_read(path, 1048576), object_pairs_hook=_pairs, parse_constant=_nonfinite)
+            require(data["model"] in ("StrokeNet-1","ContextNet-1","ContextNet-2") and data["sha"] == self._source["sha256"]
                     and type(data["limited"]) is bool and type(data["scanned"]) is int
                     and 0 <= data["scanned"] <= 30000 and type(data["items"]) is list
-                    and len(data["items"]) <= min(48, data["scanned"]), "INVALID_AI")
+                    and len(data["items"]) <= min(48, data["scanned"] + (data["probes"] if data["model"]=="ContextNet-2" else 0)), "INVALID_AI")
             for row in data["items"]:
                 require(row["reason"] in ("outline", "conflict", "candidate")
                         and (row["group"] is None or row["group"] in self._groups)
                         and type(row["label"]) is int and 0 <= row["label"] <= 2
                         and type(row["score"]) in (int, float) and .9 <= row["score"] <= 1, "INVALID_AI")
-            if data["model"] == "ContextNet-1":
+            if data["model"] == "ContextNet-2":
+                require(type(data["probes"]) is int and 0<=data["probes"]<=4096 and
+                        type(data["reviews"]) is list and len(data["reviews"])<=8192,"INVALID_AI")
+                for h in data["reviews"]:
+                    require(type(h) is dict and h["group"] in self._groups and
+                            type(h["score"]) in (int,float) and 0<=h["score"]<=1 and
+                            type(h["label"]) is int and 0<=h["label"]<8 and
+                            h["basis"] in ("nearby","empty","profile","source"),"INVALID_AI")
+            if data["model"] in ("ContextNet-1","ContextNet-2"):
                 devices = data.get("devices")
                 require(type(devices) is list and len(devices)<=128 and
                         type(data.get("evaluated")) is int and 0<=data["evaluated"]<=data["scanned"], "INVALID_AI")
