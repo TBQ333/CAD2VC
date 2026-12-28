@@ -1,8 +1,10 @@
-# CAD2VC 020 · Visual Components @VC_VERSION@ · @EDITION@
+# CAD2VC 021 · Visual Components @VC_VERSION@ · @EDITION@
 
 适用 Windows x64 和已获许可的 Visual Components @VC_VERSION@。自带 .NET 8 运行时，VC 使用自带 Python 3。所有计算在本机完成。
 
 ## 设备和围栏复核
+
+重复矩形内的设备标注必须唯一、相对位置一致且避开通道及已占用区域，才能按原图尺寸加入待确认占位体。请核对高度及操作朝向。围栏只取实测端柱之间的栏板，不沿孤立底座外推。
 
 复核表优先显示图块用途和实际构造证据。图块用途建议没有神经网络分值。含共用边、过料口或缺少围护证据的轮廓需要复核。不得用整圈占地替代栏片，选择模型时核对实际朝向。
 

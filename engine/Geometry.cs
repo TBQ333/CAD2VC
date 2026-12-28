@@ -155,7 +155,7 @@ internal sealed record Sweep(V Center,double Radius,V End1,V End2,string Id);
 // is not an alternative net-width or serialized blueprint authority.
 internal readonly record struct MeasuredFramedSpan(V HostEnd,V PeerEnd,V HostAxis);
 internal sealed record Label(V At,bool Room,bool Mark,bool Safety,bool Transport,string Id,
-    string? Opening=null,double Sill=0,double? Height=null);
+    string? Opening=null,double Sill=0,double? Height=null,string Caption="");
 
 internal sealed partial class Plan
 {

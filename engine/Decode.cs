@@ -433,6 +433,6 @@ internal sealed partial class Decode(bool captureEquipment=false)
         data.Labels.Add(new(pos,Has("办公室","配电间","值班室","工具间","车间","仓库","厂房","OFFICE","ROOM","WORKSHOP"),
             Has("通道","暂存","成品区","叉车","划线","物流区","5S","AISLE","FORKLIFT","STAGING"),
             Has("围栏","护栏","安全门","防护网","FENCE","GUARD"),opening.Kind!="conveyor_pass_through"&&Has("输送","辊道","滚筒","CONVEYOR"),id,
-            opening.Kind,opening.Sill,opening.Height));
+            opening.Kind,opening.Sill,opening.Height,Plan.Caption(s)));
     }
 }

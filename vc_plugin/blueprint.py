@@ -10,7 +10,7 @@ import stat
 from xml.etree import ElementTree
 
 OBJECT_ROLES = {"symbol":"非设备图符","component":"附属件","carrier":"承载物","cabinet":"控制柜","pivot":"回转支架","inspection":"称重检测","scanner":"扫码器","agv":"移动机器人或AGV料车","track":"导轨或地轨","turntable":"转盘","accessory":"配套设备","cart":"物料车","conveyor":"输送机","rack":"料架","workstation":"工作台","positioner":"变位机","robot":"机器人","machine":"机床","non_target":"非独立边界","hold":"待核","fence":"围栏"}
-EVIDENCE_REASONS = {"object":"图块用途","passage":"通道或运输标记","through_lines":"贯穿线拼接","supports":"围护支承","crossing":"穿越或净距待核","no_mount":"缺围护构造证据","conflict":"构造与类别不一致","shared":"共用构件边，保留原件"}
+EVIDENCE_REASONS = {"caption":"重复轮廓内标注一致","object":"图块用途","passage":"通道或运输标记","through_lines":"贯穿线拼接","supports":"围护支承","crossing":"穿越或净距待核","no_mount":"缺围护构造证据","conflict":"构造与类别不一致","shared":"共用构件边，保留原件"}
 
 
 def review_advice(h):

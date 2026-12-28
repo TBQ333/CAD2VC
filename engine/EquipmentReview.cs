@@ -135,6 +135,26 @@ internal sealed partial class Assembly3d
                 }
             }
         }
+        // Append only after reserving all existing placements. A caption
+        // cannot displace a previous candidate, even across family splits.
+        int captions=0;
+        var primary=new Index<Body>(proposals.Select(t=>t.body),b=>b.Bounds);
+        var free=r.Source.DeviceOccurrences.Where(o=>!exact.Contains(o.Path)&&!used.Contains(o.Path));
+        foreach(var batch in r.Source.RegisteredRectangles(free))
+        {
+            if(counts.Count>=128||visited>2_000_000)break;
+            string family=$"L{++captions}";
+            counts[family]=batch.Length;
+            foreach(var o in batch)
+            {
+                if(proposals.Count>=8000||visited>2_000_000)break;
+                var shape=Assembly3dGeometry.BoxPoly(o.Center,V.Polar(o.Angle*Math.PI/180),o.Size.X,o.Size.Y);
+                var block=Shape("","equipment",Result.Preview,0,dimension,shape);
+                if(r.BlocksShutterAccess(shape)||!Clear(block)||
+                    primary.Query(block.Bounds.Grow(.1)).Any(p=>++visited>2_000_000||Overlap(block,p)))continue;
+                proposals.Add((o,family,block));
+            }
+        }
         // Do not arbitrarily choose a winner where two drawing occurrences
         // overlap. A single bad station only disqualifies its incident pair.
         var ix=new Index<int>(Enumerable.Range(0,proposals.Count),i=>proposals[i].body.Bounds);
@@ -158,7 +178,7 @@ internal sealed partial class Assembly3d
         r.Source.Info("EQUIPMENT_INSTANCE_CONFLICT",held.Count);
         var shapeSearch=new ReviewModel(catalog);
         var families=proposals.Where((_,i)=>!held.Contains(i)).GroupBy(t=>t.family)
-            .OrderByDescending(g=>g.Count()).Take(64).ToArray();
+            .OrderBy(g=>g.Key.StartsWith('L')).ThenByDescending(g=>g.Count()).Take(64).ToArray();
         var signatures=new HashSet<string>();
         foreach(var g in families)
         {

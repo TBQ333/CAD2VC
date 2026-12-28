@@ -150,6 +150,22 @@ internal sealed partial class Spatial
         OfferGuardTurns(rails);
     }
 
+    // Reject an entire unsupported run before assembly. Projecting an
+    // off-axis or out-of-range post onto the rail can close a real gap.
+    internal static bool SupportedRun(Seg axis,V[] posts)
+    {
+        if(posts.Length<2||!double.IsFinite(axis.Length)||axis.Length<=0||
+            posts[0].Distance(axis.A)>.03||posts[^1].Distance(axis.B)>.03)return false;
+        double last=double.NegativeInfinity;
+        foreach(var p in posts)
+        {
+            double t=(p-axis.A).Dot(axis.U);
+            if(!double.IsFinite(t)||axis.Dist(p)>.03||t-last<=axis.Width)return false;
+            last=t;
+        }
+        return true;
+    }
+
     void OfferGuardTurns(List<Guard> rails)
     {
         // Each arm must independently have end supports. A perpendicular
@@ -180,7 +196,8 @@ internal sealed partial class Spatial
             chosen.Add(first);
             for(int i=0;i<group.Count;i++)
                 foreach(var other in neighbors[group[i]])if(chosen.Add(other))group.Add(other);
-            if(group.Count>32||group.Any(g=>neighbors[g].Count>2||g.Sources.Any(used.Contains)))continue;
+            if(group.Count>32||group.Any(g=>!SupportedRun(g.Axis,g.Posts.Select(p=>p.At).ToArray()))||
+                group.Any(g=>neighbors[g].Count>2||g.Sources.Any(used.Contains)))continue;
             var area=Box.Around(group.SelectMany(g=>new[]{g.Axis.A,g.Axis.B}));
             // A short return can end well before the middle of its
             // device. Test the inward quadrant of the two rails as well

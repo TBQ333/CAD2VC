@@ -21,6 +21,9 @@ internal static partial class SemanticNet
             if(shape!=null)
             {
                 var c=ContextNet.Equipment(shape);
+                if(p.RegisteredRoles.TryGetValue(shape.Path,out string? kind)&&
+                    ids.All(path=>p.RegisteredRoles.GetValueOrDefault(path)==kind))
+                    return new Assessment(g.Id,c.Label,Math.Round(c.Score,4),"profile",kind,"caption");
                 string role=ObjectEvidence.Role(shape);
                 return new Assessment(g.Id,c.Label,Math.Round(c.Score,4),"profile",role,role==""?"":"object");
             }
