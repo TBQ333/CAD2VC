@@ -9,6 +9,19 @@ import re
 import stat
 from xml.etree import ElementTree
 
+OBJECT_ROLES = {"symbol":"非设备图符","component":"附属件","carrier":"承载物","cabinet":"控制柜","pivot":"回转支架","inspection":"称重检测","scanner":"扫码器","agv":"移动机器人或AGV料车","track":"导轨或地轨","turntable":"转盘","accessory":"配套设备","cart":"物料车","conveyor":"输送机","rack":"料架","workstation":"工作台","positioner":"变位机","robot":"机器人","machine":"机床","non_target":"非独立边界","hold":"待核","fence":"围栏"}
+EVIDENCE_REASONS = {"object":"图块用途","passage":"通道或运输标记","through_lines":"贯穿线拼接","supports":"围护支承","crossing":"穿越或净距待核","no_mount":"缺围护构造证据","conflict":"构造与类别不一致","shared":"共用构件边，保留原件"}
+
+
+def review_advice(h):
+    role = h.get("role")
+    if role:
+        return EVIDENCE_REASONS[h["why"]]+" · "+OBJECT_ROLES[role]
+    kind = ("墙","围栏","干扰","输送机","料架","工作台","机器人","机床")[h["label"]]
+    basis = {"nearby":"邻域","source":"源线","profile":"设备轮廓","empty":"无有效窗口"}[h["basis"]]
+    return "{} {} {:.0%}".format(basis,kind,h["score"]) if h["score"]>=.75 else basis+" 证据不足"
+
+
 _LIMIT = 128 * 1024 * 1024
 _IDS = re.compile(r"[A-Za-z0-9_.:-]{1,96}\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -1203,6 +1216,8 @@ class Blueprint:
                         type(data["reviews"]) is list and len(data["reviews"])<=8192,"INVALID_AI")
                 for h in data["reviews"]:
                     require(type(h) is dict and h["group"] in self._groups and
+                            ((h.get("role","")=="" and h.get("why","")=="") or
+                             (h.get("role") in OBJECT_ROLES and h.get("why") in EVIDENCE_REASONS)) and
                             type(h["score"]) in (int,float) and 0<=h["score"]<=1 and
                             type(h["label"]) is int and 0<=h["label"]<8 and
                             h["basis"] in ("nearby","empty","profile","source"),"INVALID_AI")

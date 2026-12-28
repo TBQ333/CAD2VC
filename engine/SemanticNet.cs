@@ -230,6 +230,7 @@ internal static partial class SemanticNet
                 devices=r.ReviewFamilies.Select(f=>{
                     var raw=ContextNet.Equipment(f.Sample);
                     var role=ContextNet.DeviceRole(raw,f.Prediction.Kind);
+                    if(role!=null&&!ObjectEvidence.CanLoad(ObjectEvidence.Role(f.Sample),role))role=null;
                     if(f.Options.Count>0&&!f.Options.Any(o=>o.Role==role))role=null;
                     return new{group=f.Group,role,context=raw};
                 })

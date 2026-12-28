@@ -75,6 +75,25 @@ internal sealed partial class Spatial
 
     // Recover only authored sides of repeated equipment cells. A surveyed
     // loop may include a passage edge or a door leaf. Never close it.
+    internal static Seg? CommonSkin(Seg side,Seg raw,Seg mate,V delta,double width)
+    {
+        if(side.Length<2000||raw.Length<=0||mate.Length<=0)return null;
+        var u=side.U;
+        double lo=0,hi=side.Length;
+        foreach(var e in new[]{raw,mate})
+        {
+            if(Math.Abs(e.U.Cross(u))>.00001)return null;
+            double a=(e.A-side.A).Dot(u),b=(e.B-side.A).Dot(u);
+            lo=Math.Max(lo,Math.Min(a,b));hi=Math.Min(hi,Math.Max(a,b));
+        }
+        if(hi-lo<2000)return null;
+        // Keep the original stable ordering of equal-length spans under
+        // sub-micron floating point noise in rotated drawings.
+        if(lo<1e-6&&side.Length-hi<1e-6)return new(side.A+delta,side.B+delta,side.Id,width);
+        var start=side.A+delta;
+        return new(start+u*lo,start+u*hi,side.Id,width);
+    }
+
     sealed record JointPanel(Seg Edge,string[] Sources,int Cell);
     void ResolvePanels()
     {
@@ -136,8 +155,11 @@ internal sealed partial class Spatial
                     if(Math.Abs(first)>a.Width+.05||Math.Abs(last-raw.Length)>a.Width+.05||
                         !SameBand(a,new(raw.A+delta+raw.U*Math.Max(0,first),
                             raw.A+delta+raw.U*Math.Min(raw.Length,last),raw.Id,a.Width)))continue;
+                    // Neither skin may lend material past the shorter surveyed end.
+                    // A later corner extension is bounded by both original skins.
+                    if(CommonSkin(side,raw,mate,delta,a.Width) is not {} panel)continue;
                     if(choice!=null){choice=null;break;}
-                    choice=new(new(side.A+delta,side.B+delta,side.Id,a.Width),[side.Id,other[0].Id],n);
+                    choice=new(panel,[side.Id,other[0].Id],n);
                 }
                 if(choice!=null)local.Add(choice);
             }
@@ -195,6 +217,10 @@ internal sealed partial class Spatial
             var prior=new Index<Seg>(near.Concat(pending.Select(w=>w.Edge)),s=>s.Box.Grow(s.Width*.5+.1));
             if(mitres&&near.Any(s=>Math.Abs(s.U.Cross(a.U))<.00001&&
                 Math.Abs((s.A-a.A).Cross(a.U))<.05&&Along(a,s,out _,out _)>.05))continue;
+            // Two walks may share only part of a skin. Deduplicate the
+            // covered interval, not a whole source ID or its adjoining bay.
+            if(pending.Any(w=>Math.Abs(w.Edge.U.Cross(a.U))<.00001&&
+                Math.Abs(w.Edge.Width-a.Width)<.05&&w.Edge.Dist(a.A)<.01&&w.Edge.Dist(a.B)<.01))continue;
             var parts=BayParts([new(a,q.Sources,false)],q.Sources.ToHashSet(),ink,islandIx,prior,true);
             if(parts.Length==0)plan.Info("JOINT_PANEL_EXCLUDED");
             foreach(var part in parts.Where(p=>p.Edge.Length>=1000))

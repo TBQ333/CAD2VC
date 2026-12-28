@@ -637,7 +637,7 @@ class Panel:
                      "workstation":"工作台","container":"载具","packaging":"包装机","rail_frame":"辊列或框架"}
             text += " · "+kinds.get(f.get("semanticClass"),"类型待核")
             info = getattr(self.session.blueprint, "semantic", None) or {}
-            if info.get("model") == "ContextNet-1":
+            if info.get("model") in ("ContextNet-1","ContextNet-2"):
                 for hint in info["devices"]:
                     if hint["group"] == gid:
                         text += " · 双路径建议 {}，请核对".format(kinds[hint["role"]])
@@ -736,15 +736,13 @@ class Panel:
             os.replace(f.name,file)
         hints = {}
         if getattr(bp, "semantic", None):
-            from vc_plugin.blueprint import local_review_hints
+            from vc_plugin.blueprint import local_review_hints, review_advice
             try:
                 hints = local_review_hints(home,self._safe,token,rows,decisions)
             except (OSError,ValueError,TypeError,RecursionError):
                 self._notice("本地反馈不可用，仍保留人工判断")
         for h in (getattr(bp,"semantic",None) or {}).get("reviews",[]):
-            kind=("墙","围栏","干扰","输送机","料架","工作台","机器人","机床")[h["label"]]
-            basis={"nearby":"邻域","source":"源线","profile":"设备轮廓","empty":"无有效窗口"}[h["basis"]]
-            advice="{} {} {:.0%}".format(basis,kind,h["score"]) if h["score"]>=.75 else basis+" 证据不足"
+            advice=review_advice(h)
             hints[h["group"]]=(hints.get(h["group"],"")+" AI "+advice).strip()
         # User annotations never change the engine status or authorize placement.
         target=home/("review-"+token+".csv")

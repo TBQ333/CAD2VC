@@ -19,6 +19,7 @@ internal sealed partial class ReviewModel(TopviewCatalog catalog)
     public static bool Plausible(EquipmentOccurrence shape)
     {
         var s=shape.Size;
+        if(ObjectEvidence.NotStandalone(ObjectEvidence.Role(shape)))return false;
         if(NamedModule(shape))return true;
         double min=Math.Min(s.X,s.Y),max=Math.Max(s.X,s.Y);
         if(!shape.Exact||min<300||max<500||max/min>10||max>30000||Hint(shape.Name)=="excluded")return false;
@@ -128,6 +129,7 @@ internal sealed partial class ReviewModel(TopviewCatalog catalog)
     public List<Result.SimilarModel> Suggest(EquipmentOccurrence shape,Vote? vote=null,string? contextRole=null)
     {
         var result=new List<Result.SimilarModel>();
+        string sourceRole=ObjectEvidence.Role(shape);
         vote??=Classify(shape,false);
         if(available.Length==0||probes>2400||SimpleProxy(shape)||vote.Basis=="conflict"||
             vote.Kind is "track" or "cart" or "excluded")return result;
@@ -148,7 +150,7 @@ internal sealed partial class ReviewModel(TopviewCatalog catalog)
         foreach(var row in available)
         {
             var role=Category(row);
-            if(!Candidate(shape.Name,role))continue;
+            if(!ObjectEvidence.CanLoad(sourceRole,role)||!Candidate(shape.Name,role))continue;
             if(vote.Kind=="rail_frame")
             {if(role!="conveyor")continue;}
             else if(vote.Kind=="rack")

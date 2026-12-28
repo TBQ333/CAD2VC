@@ -281,11 +281,11 @@ def main(argv=None):
     parser.add_argument("--engine-sha",required=True)
     parser.add_argument("--catalog-sha",required=True)
     parser.add_argument("--run",required=True)
-    parser.add_argument("--release-profile",choices=("006","007","008","009","010","011","012","013","014","015","016","017","018","019"),default="006")
+    parser.add_argument("--release-profile",choices=("006","007","008","009","010","011","012","013","014","015","016","017","018","019","020"),default="006")
     args=parser.parse_args(argv)
     require(os.name=="nt" and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",args.run) is not None,
             "WRONG_ENVIRONMENT_OR_RUN_ID")
-    if args.release_profile in ("008","009","010","011","012","013","014","015","016","017","018","019"):
+    if args.release_profile in ("008","009","010","011","012","013","014","015","016","017","018","019","020"):
         profile=args.release_profile
         lane=re.fullmatch(r"cad2vc-"+profile+r"-qa-([A-Za-z0-9_-]{1,32})",args.run)
         require(lane is not None,"WRONG_"+profile+"_RUN_ID")

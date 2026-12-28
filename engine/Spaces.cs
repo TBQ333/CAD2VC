@@ -275,8 +275,12 @@ internal sealed partial class Spatial
                         actual.Select(s=>s.Id).Distinct().Count()==actual.Length&&
                         GuardOutline(actual) is {Length:>0} outline&&guards.Count<=512)
                         guards.Add(new(face,device,outline));
+                    string boundaryId=r.GroupId;
                     r.Local("AMBIGUOUS_ISLAND_EDGE",actual[0].Mid,"fence_ring",actual.Select(e=>e.Id),
                         veto?"transport_or_mark":crossing?"clearance_conflict":remote?"remote_boundary":"weak_boundary");
+                    if(plan.Review&&plan.Survey!=null&&boundaryId!=r.GroupId)
+                        r.Boundaries.Add(boundaryId,new(actual,marked||rhythm||anchored||swinging,
+                            crossing||remote,veto));
                 }
                 continue;
             }

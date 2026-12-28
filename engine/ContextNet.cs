@@ -89,7 +89,19 @@ internal static partial class ContextNet
         var s=shape.Size;
         bool horizontal=s.X>=s.Y;
         double length=Math.Max(s.X,s.Y),width=Math.Min(s.X,s.Y);
-        if(length is <800 or >12000||width is <350 or >3200||shape.Profile.Length is <6 or >4096)return default;
+        if(length is <800 or >12000||width is <350 or >3200||shape.Profile.Length is <6 or >16000)return default;
+        // Larger inputs require two sampled views, each within the original budget.
+        if(shape.Profile.Length>4096)
+        {
+            var frame=new Seg(horizontal?new(-length/2,0):new(0,-length/2),
+                              horizontal?new(length/2,0):new(0,length/2),"profile",width);
+            var a=AdaptiveNet.Classify(frame,SemanticNet.Tile(frame,shape.Profile,24),false);
+            var b=AdaptiveNet.Classify(frame,SemanticNet.Tile(frame,shape.Profile,48),false);
+            if(a.Label!=b.Label||a.Label is not (6 or 7)||Math.Min(a.Score,b.Score)<.92)return default;
+            var expected=ObjectEvidence.Role(shape);
+            if(expected!=""&&expected!=Roles[a.Label])return default;
+            return a with {Score=Math.Min(a.Score,b.Score)};
+        }
         var d=horizontal?new V(length*.5,0):new V(0,length*.5);
         var profile=shape.Profile.Length<=64?shape.Profile:
             shape.Profile.OrderByDescending(e=>e.Length).Take(24).ToArray();

@@ -60,6 +60,8 @@ internal static class EquipmentRecognition
                     if(!shared.TryGetValue(key,out var prior)) shared[key]=match=Match(o,catalog);
                     else match=prior;
                 }
+                if(match.Row!=null&&!ObjectEvidence.CanLoad(ObjectEvidence.Role(o),match.Category))
+                    match=No("OBJECT_ROLE_CONFLICT");
                 if(match.Row==null) unsure.TryAdd(match.Reason,o.Center);
                 else good.Add((o,match));
             }
