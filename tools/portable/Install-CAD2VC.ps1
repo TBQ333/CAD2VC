@@ -59,7 +59,7 @@ foreach ($pair in @(@($base,$dst),@($base,$commands),@($dst,$commands))) {
 }
 $launcher = Assert-Local (Join-Path $commands 'cmd_CAD2VC.py')
 $runtimePaths = @('__init__.py','blueprint.py','cmd_CAD2VC.py','engine_runner.py','geometry_host.py',
-                  'icon_cad2vc.svg','placement.py','scheduler.py','session.py','vc_host.py','winui.py','bin/CAD2VC.exe')
+                  'icon_cad2vc.svg','parametric.py','placement.py','scheduler.py','session.py','vc_host.py','winui.py','bin/CAD2VC.exe')
 $expected = @($runtimePaths | ForEach-Object {'vc_plugin/'+$_})
 if ($edition -ceq 'Full') { $expected += 'vc_plugin/cache/prebuilt_topview.sqlite' }
 $approved = $expected + @('README_INSTALL.md','Install-CAD2VC.ps1',
