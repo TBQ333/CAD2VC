@@ -23,6 +23,30 @@ from .geometry_host import mesh_for, verify_triangles
 from .placement import HostUnsupported, HostUncertain, PlacementError, _MARKERS, _near
 
 
+def _same_property_value(current,target):
+    if isinstance(target,bool) or isinstance(current,bool):
+        return current is target
+    if type(target) in (int,float) and type(current) in (int,float):
+        return abs(current-target)<=1e-6
+    return isinstance(target,str) and current==target
+
+
+def _fit_property_value(prop,value):
+    current=prop.Value
+    if type(value) in (str,bool) and type(current) is type(value):
+        return value
+    if type(value) not in (int,float) or type(current) not in (int,float) or not math.isfinite(value):
+        raise HostUnsupported("control type mismatch")
+    steps=[s for s in getattr(prop,"StepValues",None) or ()
+           if type(s) in (int,float) and math.isfinite(s)]
+    if steps:
+        value=min(steps,key=lambda s:(abs(s-value),abs(s-current)))
+    lo,hi=getattr(prop,"MinValue",None),getattr(prop,"MaxValue",None)
+    if lo is not None and hi is not None and lo<hi:
+        value=min(hi,max(lo,value))
+    return round(value) if type(current) is int else float(value)
+
+
 def _xyz(v):
     return tuple(float(getattr(v,n)) for n in ("X","Y","Z"))
 
@@ -874,6 +898,66 @@ class VcHost:
             self._discard_new(world,other)
             raise
 
+    def apply_properties(self,world,ref,props):
+        """Change existing scalar controls on a staged, verified component only."""
+        self._check(world)
+        if not self.contains(world,ref) or not self._root(world,ref):
+            raise HostUnsupported("component detached")
+        changed=False
+        for key,requested in props.items():
+            prop=_property(ref,key)
+            if prop is None:
+                raise HostUnsupported("missing control "+key)
+            value=_fit_property_value(prop,requested)
+            if not _same_property_value(prop.Value,value):
+                prop.Value=value
+                changed=True
+        if changed:
+            ref.rebuild()
+            ref.update()
+        self._check(world)
+        if not self.properties_match(ref,props):
+            raise HostUnsupported("component control readback failed")
+
+    @staticmethod
+    def properties_match(ref,props):
+        return all(_same_property_value(getattr(_property(ref,k),"Value",None),v)
+                   for k,v in props.items())
+
+    def _configure(self,world,ref,eq):
+        from .parametric import SPECS, controls
+        spec=eq["nativeSpec"]
+        props=controls(spec)
+        kind=spec["role"]
+        key,_,x,y=SPECS[kind]
+        if key!=eq["vcCatalogHint"]:
+            raise HostUnsupported("wrong template")
+        if kind=="gantry":
+            for k in ("Overhang1","Overhang2"):
+                if _property(ref,k) is not None:
+                    props[k]=0.
+        if kind not in ("gate","track"):
+            self.apply_properties(world,ref,props)
+        # The nominal deck excludes rails, hitches, posts or the fixed carriage.
+        # Reconcile against the rebuilt asset, not a catalog default envelope.
+        extent=[2*v for v in _xyz(ref.BoundingBox.HalfDiagonal)]
+        if kind=="gantry":
+            extent[0]=extent[1]
+        for i,k in enumerate((x,y)):
+            if not k:
+                continue
+            target=spec["length" if not i else "width"]
+            p=_property(ref,k)
+            if p is None:
+                raise HostUnsupported("missing dimension")
+            delta=target-extent[i]
+            desired=p.Value+delta/(2 if kind=="gate" else 1)
+            if not math.isfinite(desired) or desired<=0 or (kind=="gate" and not 250<=desired<=1500):
+                raise HostUnsupported("illegal component dimension")
+            props[k]=_fit_property_value(p,desired)
+        self.apply_properties(world,ref,props)
+        eq["readback"]=props
+
     def fit(self,world,ref,eq):
         self._check(world)
         verified=self._catalog_handles.get(id(ref))
@@ -882,11 +966,21 @@ class VcHost:
                 not self.contains(world,ref) or not self._root(world,ref)):
             raise HostUnsupported("native asset identity readback failed")
         self._attest_native(ref,key)
+        if eq.get("nativeSpec"):
+            self._configure(world,ref,eq)
         original=ref.BoundingBox
         center,half=_xyz(original.Center),_xyz(original.HalfDiagonal)
         offset=eq.get("catalogOriginToCenterMm",eq.get("localOffsetMm"))
         size=tuple(2*d for d in half)
         lower=(center[0],center[1],center[2]-half[2])
+        if eq.get("matchReason")=="USER_NATIVE" and eq.get("status")=="USER_CONFIRMED":
+            slot=eq["reservationMm"]
+            if (not all(math.isfinite(v) for v in (*size,*lower,*slot)) or min(size)<=0
+                    or any(size[i]>slot[i]+.002 for i in range(3))
+                    or min(size[i]/slot[i] for i in range(2))<.7699):
+                raise HostUnsupported("native component outside CAD reservation")
+            eq.update(sizeMm=list(size),catalogOriginToCenterMm=list(lower))
+            return lower
         if eq.get("matchReason")=="USER_LOCAL" and eq.get("status")=="USER_CONFIRMED":
             slot=eq.get("reservationMm")
             manual=getattr(self,"_manual",None)

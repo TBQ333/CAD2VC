@@ -342,6 +342,22 @@
           "status": { "type": "string", "enum": ["VERIFIED", "ASSUMED_PREVIEW", "USER_CONFIRMED", "RED_UNRESOLVED"] },
           "category": { "type": "string" },
           "vcCatalogHint": { "type": ["string", "null"] },
+          "parametricSpec": {
+            "type": "object", "additionalProperties": false,
+            "required": ["role","length","width","height"],
+            "properties": {
+              "role": {"enum":["roller","belt","cart","track","gantry","gate","fence"]},
+              "length": {"type":"number","minimum":1,"maximum":30000},
+              "width": {"type":"number","minimum":1,"maximum":30000},
+              "height": {"type":"number","minimum":1,"maximum":30000},
+              "pitch": {"type":"number","minimum":24,"maximum":240},
+              "properties": {"type":"object","additionalProperties":false,"properties":{
+                "Advanced::RollerRadius":{"type":"number","minimum":6,"maximum":100},
+                "ColumnHeight":{"type":"number","minimum":1200,"maximum":6000},
+                "BaseHeight":{"type":"number","minimum":50,"maximum":1000}
+              }}
+            }
+          },
           "blockFamily": { "type": ["string", "null"] },
           "centerMm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
           "yawDeg": { "type": "number" },

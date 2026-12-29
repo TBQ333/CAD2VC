@@ -131,7 +131,7 @@ class Placement:
             bodies += 1
             role = item.record["role"]
             groups.add(item.group)
-            if role == "equipment" and item.record.get("representation", "").startswith(("B","U")):
+            if role == "equipment" and item.record.get("representation", "").startswith(("B","U","P")):
                 role = "equipment_similar"
             if role == "fence_post":
                 continue  # A post is a managed part, not an extra fence span.
@@ -207,7 +207,9 @@ class Placement:
         return self._same_world(item.world) and self.host.contains(item.world,item.ref)
 
     def _verified(self,item,visible):
-        return (self._live(item) and self.host.get_markers(item.world,item.ref)==item.markers
+        props=item.record.get("equipment",{}).get("readback")
+        return (self._live(item) and (not props or self.host.properties_match(item.ref,props))
+                and self.host.get_markers(item.world,item.ref)==item.markers
                 and self.host.get_visible(item.world,item.ref) is visible
                 and self._pose_is(self.host.read_pose(item.world,item.ref),item.pose))
 
@@ -225,7 +227,7 @@ class Placement:
         source=eq.get("vcCatalogHint") if eq is not None else None
         before=tuple(self.host.members(world))
         if source:
-            probe=self._prototypes.get(source)
+            probe=None if eq.get("matchReason")=="USER_NATIVE" else self._prototypes.get(source)
             ref=self.host.load(world,source) if probe is None else self.host.clone(world,probe)
         else:
             ref=self.host.create(world,row,expected[12:15])
@@ -243,17 +245,18 @@ class Placement:
         item.marked=self.host.get_markers(world,ref)==marks
         if eq is not None:
             measured=self.host.fit(world,ref,eq)
-            if eq.get("matchReason")=="USER_LOCAL":
+            if eq.get("matchReason") in ("USER_LOCAL","USER_NATIVE"):
                 if not isinstance(measured,tuple):
                     raise HostUnsupported("manual asset measurements unavailable")
                 row["zMaxMm"]=eq["sizeMm"][2]
-            if isinstance(measured,tuple) and row.get("representation","").startswith(("B","U")):
+            if isinstance(measured,tuple) and row.get("representation","").startswith(("B","U","P")):
                 # Index dimensions are rounded. Retain the requested centre and
                 # heading, and sit the measured model base exactly on the floor.
                 item.nominal=expected
                 actual=dict(eq,catalogOriginToCenterMm=measured)
                 item.pose=expected=pose_for(dict(row,equipment=actual))
-            self._prototypes.setdefault(source,ref)
+            if eq.get("matchReason")!="USER_NATIVE":
+                self._prototypes.setdefault(source,ref)
         self.host.set_pose(world,ref,expected)
         if not self._verified(item,False):
             raise PlacementError("placement readback rejected")

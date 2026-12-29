@@ -21,7 +21,7 @@ ENGINE="vc_plugin/bin/CAD2VC.exe"
 CATALOG="vc_plugin/cache/prebuilt_topview.sqlite"
 ROOT_FILES={"manifest.json","README_INSTALL.md","Install-CAD2VC.ps1"}
 RUNTIME_MODULES={"__init__.py","blueprint.py","cmd_CAD2VC.py","engine_runner.py","geometry_host.py",
-                 "placement.py","scheduler.py","session.py","vc_host.py","winui.py"}
+                 "parametric.py","placement.py","scheduler.py","session.py","vc_host.py","winui.py"}
 RUNTIME_FILES={"vc_plugin/"+name for name in RUNTIME_MODULES}
 NOTICES={"notices/DotNet-LICENSE.txt","notices/DotNet-THIRD-PARTY-NOTICES.txt",
          "notices/ACadSharp-LICENSE.txt"}

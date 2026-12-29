@@ -183,12 +183,12 @@ def _selection(text, current, pending, remembered):
         result = dict.fromkeys(pending, "C")
     elif raw == "复用":
         result = _reused(pending, remembered)
-    elif re.fullmatch(r"C|B[1-3]R?", raw):
+    elif re.fullmatch(r"C|[BP][1-3]R?", raw):
         result = {current:raw}
     else:
         result = {}
         for token in re.split(r"[\s,，]+", raw):
-            match = re.fullmatch(r"(G[0-9]+)=(C|B[1-3]R?)", token)
+            match = re.fullmatch(r"(G[0-9]+)=(C|[BP][1-3]R?)", token)
             require(match and match[1] not in result, "SELECT_FAMILIES")
             result[match[1]] = match[2]
     require(result and all(key in pending for key in result), "SELECT_FAMILIES")
@@ -247,9 +247,9 @@ class Panel:
                 ("widths", "占位高,单墙厚", "{proxy},{singleWidth}".format(**profile)),
                 ("group", "当前组 ID", ""),
                 ("review", "方向和占地", ""),
-                ("model1", "相似 B1", ""),
-                ("model2", "相似 B2", ""),
-                ("model3", "相似 B3", ""),
+                ("model1", "候选 1", ""),
+                ("model2", "候选 2", ""),
+                ("model3", "候选 3", ""),
                 ("lookup","库名、VCID 或本机 VCMX 完整路径",""),
                 ("selected","自选模型（确认前核对路径）",""),
                 ("turn","相对角 0/90/180/270 或 对齐","0"),
@@ -285,6 +285,10 @@ class Panel:
                 ("看本组图与模型朝向", self._view_group),
                 ("定位已摆的当前组", lambda:self._frame(self.value("group").upper())),
                 ("确认设备方案（R 反向）", self._review_choices),
+                ("整族选用候选1", lambda:self._quick(1)),
+                ("整族选用候选2", lambda:self._quick(2)),
+                ("整族选用候选3", lambda:self._quick(3)),
+                ("回退本族上次方案", self._back),
                 ("替换已摆设备整组", self._replace_choices),
                 ("按输送辊道确认或替换本组", self._transport),
                 ("查找自选模型", lambda:self._find_models()),
@@ -557,7 +561,7 @@ class Panel:
         mapping = self._remembered()
         for key, code in choices.items():
             family = self._families[key]
-            if code=="T" or code.startswith("U"):
+            if code=="T" or code.startswith(("U","P")):
                 mapping.pop(family["signature"],None)
             else:
                 mapping[family["signature"]] = _saved_key(family, code)
@@ -660,10 +664,12 @@ class Panel:
                 text+=" · "+{"operator":"操作侧","interface":"对接侧","ports":"出料方向",
                              "axis_only":"流向待核","conflicting_ports":"流向冲突"}[cue["evidence"]]
                 if cue.get("yawDeg") is not None:text+="样例 {:.1f}°".format(cue["yawDeg"])
-            for n, m in enumerate(f["options"], 1):
+            if f.get("nativeChoices"):
+                text+=" · 原生候选，尺寸及正反待确认"
+            for n, m in enumerate(f.get("nativeChoices") or f["options"], 1):
                 suffix = " · 需核正反" if m.get("confirmDirection") else ""
                 self._set("model"+str(n), m["name"] if "quarterTurn" not in m else
-                          "{} · +{}°{}".format(m["name"],90*m["quarterTurn"],suffix))
+                          "{}{} {} · +{}°{}".format("P" if f.get("nativeChoices") else "B",n,m["name"],90*m["quarterTurn"],suffix))
         elif gid in self._outlines:
             text = "{} · {}，请核对用途与门前开口".format(gid, self._outlines[gid][0])
         elif gid in self._divider_walls:
@@ -772,6 +778,26 @@ class Panel:
             self._focus()
         self.session.opener(bp.slice(gid))
 
+    def _quick(self,index):
+        group=self.value("group").upper()
+        if group!=getattr(self,"_shown_group",None):
+            self._focus()
+            raise self._err("CHECK_NEW_GROUP")
+        family=self._families.get(group,{})
+        options=family.get("nativeChoices") or family.get("options",[])
+        if not 1<=index<=len(options):
+            raise self._err("MODEL_UNAVAILABLE")
+        code=("P" if family.get("nativeChoices") else "B")+str(index)
+        return self.session.confirm_equipment({group:code},self.value("assets"),
+                                              replacing=group in self.session.choices)
+
+    def _back(self):
+        group=self.value("group").upper()
+        old=getattr(self,"_previous",{}).get(group)
+        if not old or group!=getattr(self,"_shown_group",None):
+            raise self._err("REPLACE_PLACED_ONLY")
+        return self.session.confirm_equipment({group:old},self.value("assets"),replacing=True)
+
     def _replace_choices(self):
         current = self.value("group").upper()
         code = self.value("option").strip().upper()
@@ -790,7 +816,7 @@ class Panel:
         current = self.value("group").upper()
         code = self.value("option").upper()
         if (current in pending and current != getattr(self,"_shown_group",None)
-                and code[:1] in ("B","C") and "=" not in code):
+                and code[:1] in ("B","P","C") and "=" not in code):
             self._focus()
             self._set("option", "")
             raise self._err("CHECK_NEW_GROUP")
@@ -801,6 +827,12 @@ class Panel:
     def _update_review(self, bp):
         if self._review_bp is bp:
             if bp is not None and self._committed != self.session.choices:
+                for group,code in self.session.choices.items():
+                    old=self._committed.get(group)
+                    if old!=code:
+                        self._previous.pop(group,None)
+                        if old and not old.startswith("U"):
+                            self._previous[group]=old
                 self._committed = self.session.choices.copy()
                 self._set("option", "")
                 if self.value("group") in self._queue:
@@ -812,6 +844,11 @@ class Panel:
         self._ai_pos = 0
         self._ai_display()
         self._committed = self.session.choices.copy()
+        self._previous={}
+        if bp and hasattr(bp,"prepare_native"):
+            from vc_plugin.engine_runner import discover_topview
+            db=discover_topview(self.root,self.value("topview") or None)
+            self._record("LOCAL_OPTIONS",profiles=bp.prepare_native(db))
         self._families = bp.review_families if bp else {}
         groups = bp.groups if bp else {}
         self._dividers = {g:groups[g]["memberCount"] for g in bp.divider_groups()} if bp else {}

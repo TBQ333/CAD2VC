@@ -540,6 +540,11 @@ class Blueprint:
                 for (x, y), (i, j) in zip(order["polygonMm"], ((-1,-1),(1,-1),(1,1),(-1,1))):
                     u, v = row["sizeMm"][0]*i/2, row["sizeMm"][1]*j/2
                     require(abs(x-cx-u*c+v*s) < .002 and abs(y-cy-u*s-v*c) < .002, "REVIEW_POSE")
+            specs=[v["equipment"].get("parametricSpec") for v in orders]
+            if any(s is not None for s in specs):
+                from .parametric import valid_spec
+                require(valid_spec(specs[0]) and all(s==specs[0] for s in specs),"REVIEW_DIMENSIONS")
+                family=dict(family,parametricSpec=specs[0])
             related=family.get("similarSignatures",[])
             require(isinstance(related,list) and len(related)<=64 and all(_sha(a) for a in related),"REVIEW_GROUP")
             cues=[self._process[v["ownerId"]] for v in orders if v["ownerId"] in self._process]
@@ -554,6 +559,13 @@ class Blueprint:
     def review_families(self):
         import copy
         return copy.deepcopy(self._review)
+
+    def prepare_native(self, database):
+        from .parametric import catalog, candidates
+        records=catalog(database)
+        for f in self._review.values():
+            f["nativeChoices"]=candidates(f,records,f.get("parametricSpec"))
+        return len(records)
 
     def _optional_structures(self, family):
         """Limit multi-group confirmation to a documented, complete cohort.
@@ -616,7 +628,7 @@ class Blueprint:
         rows = []
         for group, code in selections.items():
             family = self._review.get(group)
-            require(family and isinstance(code, str) and (re.fullmatch(r"C|T|B[1-3]R?", code) if manual is None else
+            require(family and isinstance(code, str) and (re.fullmatch(r"C|T|[BP][1-3]R?", code) if manual is None else
                     len(selections)==1 and re.fullmatch(r"U[0-3A]",code) and manual["signature"]==family["signature"]),
                     "SELECT_FAMILIES")
             self.authorize_group(group)
@@ -648,6 +660,19 @@ class Blueprint:
                                      sourceReflected=family["reflected"],matchReason="USER_LOCAL",
                                      reservationMm=[d,w] if turn%2 else [w,d],vcCatalogHint=manual["key"],
                                      yawDeg=(equipment["yawDeg"]+90*turn)%360,catalogOriginToCenterMm=[0,0,0])
+                    row.update(equipment=equipment)
+                elif code.startswith("P"):
+                    index=int(code[1])-1
+                    choices=family.get("nativeChoices",[])
+                    require(index<len(choices),"MODEL_UNAVAILABLE")
+                    choice=choices[index]
+                    turn=(choice["quarterTurn"]+2*int(code.endswith("R")))%4
+                    x,y,z=equipment["sizeMm"]
+                    reservation=[y,x,z] if turn%2 else [x,y,z]
+                    equipment.update(status="USER_CONFIRMED",category="machine",mirrored=False,
+                        matchReason="USER_NATIVE",nativeSpec=choice["spec"],reservationMm=reservation,
+                        vcCatalogHint=choice["catalogId"],sourceReflected=family["reflected"],
+                        yawDeg=(equipment["yawDeg"]+90*turn)%360,catalogOriginToCenterMm=[0,0,0])
                     row.update(equipment=equipment)
                 elif model is None:
                     if code=="T":

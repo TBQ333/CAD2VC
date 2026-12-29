@@ -1,6 +1,10 @@
-# CAD2VC 021 · Visual Components @VC_VERSION@ · @EDITION@
+# CAD2VC 022 · Visual Components @VC_VERSION@ · @EDITION@
 
 适用 Windows x64 和已获许可的 Visual Components @VC_VERSION@。自带 .NET 8 运行时，VC 使用自带 Python 3。所有计算在本机完成。
+
+## 整族选型
+
+在设备组内查看候选，点“整族选用候选1/2/3”确认或替换。P 为原生目录方案，B 为原有相似模型。输入 P1R 可反向。已有方案可点“回退本族上次方案”切回，首次摆放可撤销。手选本地文件请重新选择。原生方案不写入跨图映射。参数化组件按实测外包尺寸拟合，传送方向和节距需现场核对。缺库时保留 C 或原有方案。
 
 ## 设备和围栏复核
 
